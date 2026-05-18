@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Planet Sim</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/",
+      "simplex-noise": "https://cdn.jsdelivr.net/npm/simplex-noise@4.0.1/dist/esm/simplex-noise.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <div id="stats-panel">
+    <div id="panel-title">ECOSYSTEM MONITOR</div>
+    <div id="species-list"></div>
+    <div id="diversity-line">🧬 diversity: <span id="diversity-shannon">H=0.00 · 0 species</span></div>
+    <div id="sim-controls">
+      <button id="btn-pause" title="Pause">&#9646;&#9646;</button>
+      <button id="btn-play" title="Play" class="active">&#9654;</button>
+      <button id="btn-fast" title="Fast ×4">&#9193; ×4</button>
+      <div id="speed-display">Speed: <span id="speed-label">×1</span></div>
+    </div>
+    <div id="sim-time">
+      <span id="day-indicator">☀</span>
+      <span id="day-label">Day 1</span> ·
+      <span id="season-indicator">🌸</span> <span id="season-label">Spring</span> ·
+      Time: <span id="time-label">0s</span>
+    </div>
+    <div id="climate-stats">
+      🌡 avg <span id="climate-avg">—</span>
+      · range <span id="climate-range">—</span>
+      · ❄ <span id="climate-frozen">—</span>
+    </div>
+  </div>
+
+  <div id="detail-panel" class="hidden">
+    <button id="detail-close">×</button>
+    <button id="detail-follow" title="Follow this animal (ESC to stop)">follow</button>
+    <div id="detail-header">
+      <span id="detail-icon">·</span>
+      <span id="detail-species">—</span>
+      <span id="detail-id">#0</span>
+    </div>
+    <div id="detail-state">State: <span id="detail-state-val">—</span></div>
+
+    <div id="detail-tabs">
+      <button id="dt-state"  class="dt-btn active">state &amp; info</button>
+      <button id="dt-genome" class="dt-btn">genome</button>
+      <button id="dt-brain"  class="dt-btn">brain</button>
+    </div>
+
+    <div id="detail-tab-state" class="detail-tab-content">
+      <div class="detail-bars">
+        <div class="bar-row"><span class="bar-label">HP</span>
+          <div class="bar"><div class="bar-fill hp" id="bar-hp"></div></div>
+          <span class="bar-num" id="num-hp">0</span></div>
+        <div class="bar-row"><span class="bar-label">Energy</span>
+          <div class="bar"><div class="bar-fill energy" id="bar-energy"></div></div>
+          <span class="bar-num" id="num-energy">0</span></div>
+        <div class="bar-row"><span class="bar-label">Hunger</span>
+          <div class="bar"><div class="bar-fill hunger" id="bar-hunger"></div></div>
+          <span class="bar-num" id="num-hunger">0</span></div>
+        <div class="bar-row"><span class="bar-label">Hydration</span>
+          <div class="bar"><div class="bar-fill hydration" id="bar-hydration"></div></div>
+          <span class="bar-num" id="num-hydration">0</span></div>
+      </div>
+      <div class="detail-row">Age: <span id="detail-age">0</span> / <span id="detail-max-age">0</span></div>
+      <div class="detail-row">Reprod. cooldown: <span id="detail-cd">0</span>s</div>
+      <div class="detail-row">Diet: <span id="detail-diet">—</span></div>
+      <div class="detail-row">Speed: <span id="detail-speed">—</span></div>
+      <div class="detail-row" id="detail-prey-row">Prey: <span id="detail-prey">—</span></div>
+      <div class="detail-row" id="detail-pred-row">Predators: <span id="detail-pred">—</span></div>
+      <div id="detail-climate-row" class="detail-row">
+        Climate: <span id="detail-clim-now">—</span> · ideal <span id="detail-clim-ideal">—</span>
+        <span id="detail-clim-status" class="clim-tag">—</span>
+      </div>
+      <div class="detail-row">Generation: <span id="detail-gen">0</span> · Offspring: <span id="detail-offspring">0</span></div>
+      <div class="detail-row">Lineage: <span id="detail-lineage">—</span> · Depth: <span id="detail-lineage-depth">0</span></div>
+    </div>
+
+    <div id="detail-tab-genome" class="detail-tab-content hidden">
+      <div id="genome-grid"></div>
+    </div>
+
+    <div id="detail-tab-brain" class="detail-tab-content hidden">
+      <div class="brain-block">
+        <div class="brain-block-title">DRIVES</div>
+        <div class="drive-row"><span class="drive-label">hunger urgency</span>
+          <div class="drive-bar"><div class="drive-fill drive-hunger" id="brain-drive-hunger"></div></div>
+          <span class="drive-pct" id="brain-drive-hunger-pct">0%</span></div>
+        <div class="drive-row"><span class="drive-label">thirst urgency</span>
+          <div class="drive-bar"><div class="drive-fill drive-thirst" id="brain-drive-thirst"></div></div>
+          <span class="drive-pct" id="brain-drive-thirst-pct">0%</span></div>
+        <div class="drive-row"><span class="drive-label">fatigue</span>
+          <div class="drive-bar"><div class="drive-fill drive-fatigue" id="brain-drive-fatigue"></div></div>
+          <span class="drive-pct" id="brain-drive-fatigue-pct">0%</span></div>
+        <div class="drive-row"><span class="drive-label">mating drive</span>
+          <div class="drive-bar"><div class="drive-fill drive-mate" id="brain-drive-mate"></div></div>
+          <span class="drive-pct" id="brain-drive-mate-pct">0%</span></div>
+      </div>
+
+      <div class="brain-block">
+        <div class="brain-block-title">CURRENT DECISION</div>
+        <div class="detail-row brain-row">state: <span id="brain-state-elapsed">—</span></div>
+        <div class="detail-row brain-row">target: <span id="brain-target">—</span></div>
+        <div class="detail-row brain-row">urgent need: <span id="brain-urgent">—</span></div>
+        <div class="detail-row brain-row">wander angle: <span id="brain-wander">—</span></div>
+      </div>
+
+      <div class="brain-block">
+        <div class="brain-block-title">THREAT &amp; SOCIAL</div>
+        <div class="detail-row brain-row">threat: <span id="brain-threat">—</span></div>
+        <div class="detail-row brain-row">intra-attacker: <span id="brain-intra">—</span></div>
+        <div class="detail-row brain-row">social pull: <span id="brain-social">—</span></div>
+      </div>
+
+      <div class="brain-block">
+        <div class="brain-block-title">PERSONALITY DIALS</div>
+        <div class="dial-grid" id="brain-dials"></div>
+      </div>
+
+      <div class="brain-block">
+        <div class="brain-block-title">LAST EVENTS</div>
+        <div class="detail-row brain-row">💧 drink: <span id="brain-last-drink">never</span></div>
+        <div class="detail-row brain-row">🍖 eat:   <span id="brain-last-eat">never</span></div>
+        <div class="detail-row brain-row">🩸 kill:  <span id="brain-last-kill">never</span></div>
+        <div class="detail-row brain-row">💨 flee:  <span id="brain-last-flee">never</span></div>
+      </div>
+
+      <div class="brain-block">
+        <div class="brain-block-title">TIMERS</div>
+        <div class="detail-row brain-row" id="brain-timers">—</div>
+      </div>
+
+      <div class="brain-block">
+        <div class="brain-block-title">RECENT TRANSITIONS</div>
+        <div class="detail-row brain-row" id="brain-recent">—</div>
+      </div>
+      <div id="memory-section">
+        <div id="memory-title">MEMORY</div>
+        <div class="detail-row">Known zones: <span id="detail-mem-count">0</span> / 18 · adaptivity: <span id="detail-mem-adapt">—</span></div>
+        <div class="detail-row mem-row">💧 favorite water: <span id="detail-mem-water">—</span></div>
+        <div class="detail-row mem-row">🌿 favorite food:  <span id="detail-mem-food">—</span></div>
+        <div class="detail-row mem-row">🩸 favorite prey:  <span id="detail-mem-prey">—</span></div>
+        <div class="detail-row mem-row">⚠️ most feared:   <span id="detail-mem-feared">—</span></div>
+        <div class="detail-row mem-row">⚔️ most contested: <span id="detail-mem-rival">—</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="hover-info" class="hidden">
+    <span id="hover-biome">—</span>
+    <span class="hover-sep">·</span>
+    <span id="hover-temp">—</span>
+  </div>
+
+  <button id="log-toggle" title="Sim log">&#9776;</button>
+  <button id="analytics-toggle" title="Analytics">&#128202;</button>
+
+  <div id="analytics-panel" class="hidden">
+    <div id="an-header">
+      <span id="an-title">📊 ECOSYSTEM ANALYTICS</span>
+      <span id="an-meta">
+        time: <span id="an-time">0s</span> · snapshots: <span id="an-snaps">0</span> · events: <span id="an-events">0</span>
+      </span>
+      <button id="an-refresh">refresh</button>
+      <button id="an-close">&times;</button>
+    </div>
+    <div id="an-tabs">
+      <button id="an-tab-populations" class="active">populations</button>
+      <button id="an-tab-vitals">vitals</button>
+      <button id="an-tab-genes">genes</button>
+      <button id="an-tab-mortality">mortality</button>
+      <button id="an-tab-foodweb">food web</button>
+      <button id="an-tab-generations">generations</button>
+      <span id="an-gene-controls" class="hidden">
+        gene: <select id="an-gene-select"></select>
+      </span>
+      <span id="an-vital-controls" class="hidden">
+        stat: <select id="an-vital-select"></select>
+      </span>
+    </div>
+    <div id="an-canvas-wrap">
+      <canvas id="analytics-canvas"></canvas>
+    </div>
+  </div>
+
+  <div id="log-panel" class="hidden">
+    <div id="log-header">
+      <span id="log-title">SIMULATION LOG</span>
+      <button id="log-tab-events" class="active">events</button>
+      <button id="log-tab-stats">stats</button>
+      <button id="log-copy" title="Copy summary to clipboard">copy</button>
+      <button id="log-export" title="Download JSON">export</button>
+      <button id="log-close">&times;</button>
+    </div>
+    <div id="log-events"></div>
+    <pre id="log-stats-pre" class="hidden"></pre>
+  </div>
+
+  <div id="loading">
+    <div id="loading-text">Generating planet...</div>
+    <div id="loading-bar"><div id="loading-fill"></div></div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

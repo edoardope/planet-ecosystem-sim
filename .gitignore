@@ -1,0 +1,15 @@
+# Local tool state
+.claude/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Editor settings
+.vscode/
+.idea/
+*.swp
+
+# Logs / exports
+*.log
+planet-sim-*.json
