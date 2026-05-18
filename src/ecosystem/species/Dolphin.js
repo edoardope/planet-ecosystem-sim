@@ -38,6 +38,9 @@ export const DOLPHIN_CONFIG = {
     crowdTolerance:       [5, 12],
     overpopResponse:      [0.05, 0.15],
     adaptivity:           [0.50, 0.70],
+    fertilitySuppression: [0.45, 0.70],
+    preySpecialization:   [0.30, 0.55],
+    idealPreyRatio:       [0.20, 0.50],
   },
 };
 

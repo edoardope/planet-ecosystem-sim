@@ -39,6 +39,7 @@ export const FISH_CONFIG = {
     crowdTolerance:       [20, 40],
     overpopResponse:      [0.00, 0.05],
     adaptivity:           [0.10, 0.25],
+    fertilitySuppression: [0.10, 0.30],   // r-strategist extremo — banchi numerosi
   },
 };
 

@@ -38,6 +38,7 @@ export const RABBIT_CONFIG = {
     crowdTolerance:       [6, 15],
     overpopResponse:      [0.00, 0.10],
     adaptivity:           [0.30, 0.50],
+    fertilitySuppression: [0.15, 0.35],   // r-strategist — breeds hard, slow to self-cap
   },
 };
 

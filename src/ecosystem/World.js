@@ -7,6 +7,7 @@ import { Genome } from './Genome.js';
 import { Carcass } from './Carcass.js';
 import { SpeciesRegistry, BREEDING_THRESHOLD, INCOMPAT_HARD_CUTOFF, fertilityFromDistance } from './SpeciesRegistry.js';
 import { zoneIdFromCell } from './AnimalMemory.js';
+import { buildReachabilityCache, isReachable } from './ReachabilityCache.js';
 
 // Master switch — flip to false to disable memory-biased decisions while keeping the
 // memory itself populated (useful if behavioral changes regress the ecosystem).
@@ -31,10 +32,21 @@ const WATER_BIOMES = new Set([BIOME.SHALLOW_OCEAN, BIOME.BEACH]);
 const FISH_BIOMES  = new Set([BIOME.DEEP_OCEAN, BIOME.SHALLOW_OCEAN]);
 
 export class World {
-  constructor(cells) {
+  constructor(cells, evolutionConfig = {}) {
     this.cells   = cells;
     this.animals = [];
     this.deadQueue = [];
+    /**
+     * Per-run evolutionary knobs. Defaults match the global "balanced" tuning;
+     * Cambrian Mode (or any SimulationBuilder override) can pass higher values
+     * for faster mutation/speciation.
+     *   { mutationRate, mutationStrength,
+     *     splitThreshold, clusterRadius, minFounders, mergeThreshold, speciationIntervalS }
+     */
+    this.evolutionConfig = {
+      mutationRate:     evolutionConfig.mutationRate     ?? 0.20,
+      mutationStrength: evolutionConfig.mutationStrength ?? 0.14,
+    };
     this._speciesCounts = {};
     this._historyTimer  = 0;
     this._historyInterval = 5; // seconds between snapshots
@@ -65,6 +77,9 @@ export class World {
       // Precompute zone id for memory bias scoring (eliminates ~thousands of zoneIdFromCell calls per tick)
       c.zoneId = zoneIdFromCell(c);
     }
+    // Precompute connected-component ids per locomotion type (walker/swimmer/flyer).
+    // Used by findNearest* to discard targets in unreachable macro-regions.
+    buildReachabilityCache(cells);
 
     // Pre-index: water cells for drinking
     this._waterCells = cells.filter(c => WATER_BIOMES.has(c.biome));
@@ -78,8 +93,14 @@ export class World {
     // Pre-index preferred cells per species name
     this._prefCells = {};
 
-    // Species & lineage registry (populated by registerSpecies + addAnimal)
-    this.speciesRegistry = new SpeciesRegistry();
+    // Species & lineage registry — accepts the evolution overrides for the run
+    this.speciesRegistry = new SpeciesRegistry({
+      splitThreshold:      evolutionConfig.splitThreshold,
+      clusterRadius:       evolutionConfig.clusterRadius,
+      minFounders:         evolutionConfig.minFounders,
+      mergeThreshold:      evolutionConfig.mergeThreshold,
+      speciationIntervalS: evolutionConfig.speciationIntervalS,
+    });
     // Forward registry events through the world's bus so any listener can hook in
     this.speciesRegistry.on('speciation', (d) => this._emit('speciation', d));
     this.speciesRegistry.on('extinction', (d) => this._emit('species-extinct', d));
@@ -131,8 +152,16 @@ export class World {
     // Visuals stay smooth because the render loop already interpolates between sim ticks.
     const tickPhase = this._tickCount % 3;
     const animalDt  = dt * 3;
+    // currentRealMs is set by SimRunner before world.tick to mark when the tick happens
+    const realNow = this.currentRealMs ?? performance.now();
     for (const animal of this.animals) {
       if ((animal.id % 3) !== tickPhase) continue;
+      // Snapshot previous position BEFORE motion changes — and only for animals
+      // that actually tick this round. Together with per-animal _lastTickRealMs
+      // this lets the renderer interpolate smoothly over the full 300ms stagger
+      // period (no more frozen frames between ticks).
+      if (animal._prevNormal) animal._prevNormal.copy(animal.surfaceNormal);
+      animal._lastTickRealMs = realNow;
       animal.tick(animalDt, this);
       if (!animal.isDead) this._registerCell(animal);
     }
@@ -322,8 +351,10 @@ export class World {
       return plantTypeOf(cell.biome) === foodType;
     };
     const useBias = USE_MEMORY_BIAS && animal.memory?.size() > 0 && !_shouldExplore(animal);
+    const fromCell = this.cells[animal.cellIdx];
     let best = null, bestScore = -Infinity;
     const evalCell = (cell) => {
+      if (fromCell && !isReachable(animal, fromCell, cell)) return;
       const dist = animal.surfaceNormal.distanceTo(cell.normal);
       let score = -dist;
       if (useBias) {
@@ -351,8 +382,10 @@ export class World {
 
   findNearestWater(animal) {
     const useBias = USE_MEMORY_BIAS && animal.memory?.size() > 0 && !_shouldExplore(animal);
+    const fromCell = this.cells[animal.cellIdx];
     let best = null, bestScore = -Infinity;
     const evalCell = (cell, normal) => {
+      if (fromCell && !isReachable(animal, fromCell, cell)) return;   // skip unreachable
       const dist = animal.surfaceNormal.distanceTo(normal);
       let score = -dist;
       if (useBias) {
@@ -413,10 +446,64 @@ export class World {
    * Conditions: not same species, predator is carnivore/omnivore w/ attack power,
    * meat affinity above threshold, offense > prey defense, biome reachable.
    */
+  /**
+   * Continuous "social/predation tolerance" of `predator` toward `prey`.
+   * Returns 0..1 — higher = "I won't predate this individual".
+   *
+   * Integrates the existing systems into a coherent decision surface:
+   *   AFFINITY:
+   *     - kinship  ← genome-space distance (same metric as breeding/speciation)
+   *     - same speciesId (lineage recognition)
+   *     - prey age (parental protection — independent of stress)
+   *   INTENT:
+   *     - sociality  (social predators tolerate more)
+   *   TENSION:
+   *     - hunger past desperationThreshold (erodes tolerance)
+   *     - local crowding × overpopResponse (territorial aggression)
+   *
+   * Used probabilistically by findNearestPrey (predator-side targeting).
+   * canHuntPrey itself stays deterministic so prey-side fear detection stays stable.
+   */
+  _predationTolerance(predator, prey) {
+    // FAST PATH: cross-species pairs get no protection at all.
+    // Wolves don't protect baby rabbits — parental instinct is intra-lineage.
+    // Cross-species kinship is always low (distinct gene init ranges) and
+    // sameLineage = 0, so the full tolerance would be tiny anyway.
+    // Huge perf win since most predator scans hit cross-species candidates.
+    if (predator.species !== prey.species) return 0;
+    const pg = predator.genome.genes;
+    // Affinity components
+    const dist        = predator.genome.distanceTo(prey.genome);
+    const kinship     = Math.max(0, 1 - dist / 0.35);        // 1 at distance 0, 0 at BREEDING_THRESHOLD
+    const sameLineage = (predator.speciesId === prey.speciesId) ? 0.15 : 0;
+    // Parental instinct — only kicks in for same-species young (your kin)
+    const youngFactor = Math.max(0, 1 - (prey.age ?? 0) / 30);
+    // Intent
+    const socialityContrib = (pg.sociality ?? 0.5) * 0.25;
+    // Tension — hunger past desperation point
+    const desperationT = pg.desperationThreshold ?? 75;
+    const denom = Math.max(1, 100 - desperationT);
+    const hungerStress = Math.max(0, Math.min(1, (predator.hunger - desperationT) / denom));
+    // Tension — crowding-driven aggression (uses cached kin neighbour count)
+    const crowdTol   = pg.crowdTolerance ?? 10;
+    const localKin   = predator._kinNeighborsCount ?? 0;
+    const crowdStress = Math.max(0, (localKin / crowdTol) - 1);
+    const crowdErosion = (pg.overpopResponse ?? 0) * Math.min(1, crowdStress);
+    // Combine
+    const base = kinship * 0.5 + sameLineage + socialityContrib;
+    let tolerance = base * (1 - hungerStress * 0.5) * (1 - crowdErosion * 0.4);
+    // Newborn protection floor — always-on, independent of stress
+    tolerance = Math.max(tolerance, youngFactor * 0.7);
+    return Math.max(0, Math.min(1, tolerance));
+  }
+
   canHuntPrey(predator, prey) {
     if (!predator || !prey || prey.isDead) return false;
     if (prey === predator) return false;
-    if (prey.species === predator.species) return false;     // no intra-species cannibalism (yet)
+    // NOTE: the old hard "no same-species hunt" filter has been replaced by the
+    // continuous _predationTolerance() check, applied at predator targeting time
+    // (see findNearestPrey). canHuntPrey itself stays deterministic so that
+    // isPredatorNearby / getFleeDirection don't get flaky for prey detection.
     if (!predator.canHunt) return false;                     // gene-derived hunting capability
     if ((predator.genome.genes.attackDamage ?? 0) <= 0.5) return false;   // need actual offensive bite
     const pg = predator.genome.genes, qg = prey.genome.genes;
@@ -429,6 +516,19 @@ export class World {
     if (cell && !predator.canEnterBiome(cell.biome, cell)) return false;
     // Flight asymmetry: ground/aquatic predators can't catch flying prey
     if (prey.phenotype?.isFlying && !predator.phenotype?.isFlying) return false;
+    // PREY SPECIALIZATION (emergent functional response):
+    // Each predator has an idealPreyRatio (prey.size / pred.size). Specialists
+    // (high preySpecialization) probabilistically reject prey outside their
+    // preferred size band. Generalists accept anything. Selection naturally
+    // splits species into niches via this mechanism.
+    const spec = pg.preySpecialization ?? 0;
+    if (spec > 0.05) {
+      const ideal = pg.idealPreyRatio ?? 0.5;
+      const actualRatio = qg.size / Math.max(0.01, pg.size);
+      const mismatch = Math.abs(actualRatio - ideal);
+      // Reject with probability proportional to specialization × mismatch
+      if (Math.random() < spec * mismatch * 1.5) return false;
+    }
     return true;
   }
 
@@ -452,6 +552,11 @@ export class World {
         if (idx < 0 || idx >= this.cells.length) continue;
         for (const other of this.cells[idx].animals) {
           if (!this.canHuntPrey(animal, other)) continue;
+          // Predator-side tolerance roll — kin / pack mates / newborns get protection.
+          // Random per-call: a predator may skip a kin in one scan, target them in
+          // the next if stress rises (hunger increased). Probabilistic mercy.
+          const tol = this._predationTolerance(animal, other);
+          if (Math.random() < tol) continue;
           const d = sn.distanceTo(other.surfaceNormal);
           let score = -d;
           if (useBias && other.cellIdx >= 0) {
@@ -477,6 +582,8 @@ export class World {
     let best = null, bestDist = Infinity;
     for (const other of this.animals) {
       if (!this.canHuntPrey(animal, other)) continue;
+      const tol = this._predationTolerance(animal, other);
+      if (Math.random() < tol) continue;
       const d = sn.distanceTo(other.surfaceNormal);
       if (d < bestDist) { bestDist = d; best = other; }
     }
@@ -535,7 +642,6 @@ export class World {
     if (!factory) return;
 
     // Reproductive isolation — gate on gene-space distance.
-    // Hard cutoff: no offspring at all. Below it: fertility ramps with distance.
     if (mate && mate.genome) {
       const d = parent.genome.distanceTo(mate.genome);
       if (d >= BREEDING_THRESHOLD) return;            // too distant: infertile
@@ -543,10 +649,38 @@ export class World {
       if (Math.random() > fert) return;               // partial sterility
     }
 
-    // Genetic inheritance: breed parent + mate if both available, else clone parent with mutation
+    // FERTILITY SUPPRESSION (Allee inverse, emergent density control):
+    // Local conspecific density beyond the parent's tolerance reduces breeding success.
+    // Animals with high fertilitySuppression gene self-cap their population growth
+    // when crowded — naturally bounding overshoot without external rules.
+    const suppression = parent.genome.genes.fertilitySuppression ?? 0;
+    if (suppression > 0.05 && parent.cellIdx >= 0) {
+      // Count same-species neighbours in the parent's cell + immediate ring
+      const neighborIndices = getNearbyCellIndices(parent.cellIdx, 2);
+      let neighbors = 0;
+      const sid = parent.speciesId ?? parent.species;
+      for (const idx of neighborIndices) {
+        if (idx < 0 || idx >= this.cells.length) continue;
+        for (const a of this.cells[idx].animals) {
+          if (a === parent || a.isDead) continue;
+          if ((a.speciesId ?? a.species) === sid) neighbors++;
+        }
+      }
+      const tol = parent.genome.genes.crowdTolerance ?? 10;
+      const overshoot = Math.max(0, (neighbors / tol) - 1);
+      const successProb = 1 / (1 + suppression * overshoot * 2);
+      if (Math.random() > successProb) return;
+    }
+
+    // Genetic inheritance: parent state passed for stress-mutation; distance for heterosis.
+    const parentAState = { hp: parent.hp, maxHp: parent.maxHp, hunger: parent.hunger };
+    const parentBState = mate ? { hp: mate.hp, maxHp: mate.maxHp, hunger: mate.hunger } : parentAState;
+    const breedContext = { parentAState, parentBState };
+    const mRate     = this.evolutionConfig.mutationRate;
+    const mStrength = this.evolutionConfig.mutationStrength;
     const childGenome = (mate && mate.genome)
-      ? Genome.breed(parent.genome, mate.genome)
-      : Genome.breed(parent.genome, parent.genome, 0.25, 0.15);
+      ? Genome.breed(parent.genome, mate.genome, mRate, mStrength, breedContext)
+      : Genome.breed(parent.genome, parent.genome, mRate * 1.25, mStrength * 1.05, breedContext);
 
     // Find a spawn position the parent could itself occupy (gene-driven biome check)
     let childNormal = null;

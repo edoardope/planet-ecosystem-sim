@@ -29,8 +29,39 @@ export class Genome {
     return new Genome(Genome._randomGenes(speciesConfig));
   }
 
-  /** Sexual reproduction: per-gene 70/30 dominant blend + chance of mutation. */
-  static breed(parentA, parentB, mutationRate = 0.12, mutationStrength = 0.10) {
+  /**
+   * Sexual reproduction: per-gene 70/30 dominant blend + chance of mutation.
+   *
+   * Two emergent modifiers (when `context` is passed):
+   *   - **stress**: stressed parents (low HP, high hunger) produce offspring
+   *     with elevated mutation rate. Biological inspiration: SOS / heat-shock
+   *     response in stressed organisms.
+   *   - **heterosis**: genetically distant parents → mutation boost + strength
+   *     boost (hybrids explore new combinations).
+   *
+   * `context = { parentAState, parentBState }` where each state is
+   * `{ hp, maxHp, hunger }` — supplied by World.spawnOffspring.
+   */
+  static breed(parentA, parentB, baseRate = 0.20, baseStrength = 0.14, context = null) {
+    // Stress modifier from parent state
+    let stressBoost = 0;
+    if (context?.parentAState && context?.parentBState) {
+      const stressOf = (s) => {
+        const hpStress = Math.max(0, 1 - (s.hp / Math.max(1, s.maxHp)));      // 0..1
+        const hgStress = Math.max(0, (s.hunger - 50) / 50);                    // 0..1 over 50
+        return Math.min(1, hpStress * 0.5 + hgStress * 0.5);
+      };
+      const avgStress = (stressOf(context.parentAState) + stressOf(context.parentBState)) * 0.5;
+      stressBoost = avgStress * 0.6;                  // up to +60%
+    }
+    // Heterosis from gene-space distance between parents
+    const dist = parentA.distanceTo ? parentA.distanceTo(parentB) : 0;
+    const heterosisBoost = Math.max(0, Math.min(1, (dist - 0.15) / 0.20)) * 0.5;   // up to +50%
+
+    const totalBoost = 1 + stressBoost + heterosisBoost;
+    const mutationRate     = Math.min(0.6, baseRate     * totalBoost);
+    const mutationStrength = Math.min(0.4, baseStrength * totalBoost);
+
     const child = {};
     for (const k of GENE_KEYS) {
       const def = GENES[k];

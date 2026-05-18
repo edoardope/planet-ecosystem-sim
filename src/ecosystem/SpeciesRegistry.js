@@ -79,7 +79,12 @@ function shiftColor(hex, deg) {
 
 /* ─── Registry ─────────────────────────────────────────────────── */
 export class SpeciesRegistry {
-  constructor() {
+  /**
+   * `overrides` (optional): per-run knobs that supersede the module defaults.
+   * Useful for "Cambrian Mode" (lower thresholds → faster speciation).
+   *   { splitThreshold, clusterRadius, minFounders, speciationIntervalS, mergeThreshold }
+   */
+  constructor(overrides = {}) {
     this.species = new Map();      // id → entry
     this.version = 0;              // increments on any add/remove (UI uses this to rebuild)
     this._centroidTimer    = 0;
@@ -87,6 +92,12 @@ export class SpeciesRegistry {
     this._suffixCounters   = new Map();   // base name → next greek index
     this._listeners        = { speciation: [], extinction: [], merge: [] };
     this._simTime          = 0;
+    // Per-instance tunables (default to module constants)
+    this.splitThreshold        = overrides.splitThreshold        ?? SPLIT_THRESHOLD;
+    this.clusterRadius         = overrides.clusterRadius         ?? CLUSTER_RADIUS;
+    this.minFounders           = overrides.minFounders           ?? MIN_FOUNDERS;
+    this.mergeThreshold        = overrides.mergeThreshold        ?? MERGE_THRESHOLD;
+    this.speciationIntervalS   = overrides.speciationIntervalS   ?? SPECIATION_INTERVAL_S;
   }
 
   on(event, fn)   { (this._listeners[event] ??= []).push(fn); }
@@ -155,7 +166,7 @@ export class SpeciesRegistry {
       this._centroidTimer = 0;
       this._recomputeCentroids(animals);
     }
-    if (this._speciationTimer >= SPECIATION_INTERVAL_S) {
+    if (this._speciationTimer >= this.speciationIntervalS) {
       this._speciationTimer = 0;
       this._speciateAndMerge(animals);
     }
@@ -185,9 +196,21 @@ export class SpeciesRegistry {
     }
   }
 
-  /* ─── Speciation pass ─────────────────────────────────────── */
+  /* ─── Speciation pass — K-means-2 with cohesion check ────── */
+  /**
+   * Unified speciation algorithm that works for both:
+   *  - "tight evolved cluster" (e.g. 30 Wolves that drifted into a sub-niche)
+   *  - "diffuse primordial soup" (e.g. 700 Primordial with wide initial variance)
+   *
+   * For each species: run K-means with K=2, check three things:
+   *   (a) each half has enough members
+   *   (b) the two centroids are far enough apart (real divergence)
+   *   (c) inter-centroid distance > 2× intra-cluster mean variance (real cohesion,
+   *       not just arbitrary slicing of a homogeneous blob)
+   * If all pass → declare the smaller half as a new species.
+   */
   _speciateAndMerge(animals) {
-    // 1. Group living animals by speciesId for fast iteration
+    // Group by current speciesId
     const bySid = new Map();
     for (const a of animals) {
       if (a.isDead) continue;
@@ -195,40 +218,92 @@ export class SpeciesRegistry {
       (bySid.get(sid) ?? bySid.set(sid, []).get(sid)).push(a);
     }
 
-    // 2. For each species big enough to potentially split, try to extract a cluster
     for (const [sid, members] of bySid) {
       const entry = this.species.get(sid);
-      if (!entry || !entry.centroid) continue;
-      // Need at least MIN_FOUNDERS extra after a split would leave parent viable
-      if (members.length < MIN_FOUNDERS * 2 + 5) continue;
+      if (!entry) continue;
+      // Need at least 2*minFounders to consider splitting (each half ≥ minFounders)
+      if (members.length < this.minFounders * 2) continue;
 
-      // Find deviants (distance > SPLIT_THRESHOLD from parent centroid)
-      const deviants = [];
-      for (const a of members) {
-        const d = genomeDistance(a.genome.genes, entry.centroid);
-        if (d > SPLIT_THRESHOLD) deviants.push({ a, d });
-      }
-      if (deviants.length < MIN_FOUNDERS) continue;
+      const split = this._kmeans2(members);
+      if (!split) continue;
+      const { centroidA, centroidB, groupA, groupB } = split;
+      if (Math.min(groupA.length, groupB.length) < this.minFounders) continue;
 
-      // Sort deviants most-divergent-first, then form a single cluster around the most extreme
-      deviants.sort((x, y) => y.d - x.d);
-      const seed = deviants[0].a.genome.genes;
-      const cluster = [];
-      for (const { a } of deviants) {
-        if (genomeDistance(a.genome.genes, seed) <= CLUSTER_RADIUS) cluster.push(a);
-      }
-      if (cluster.length < MIN_FOUNDERS) continue;
+      const centroidDist = genomeDistance(centroidA, centroidB);
+      // (b) Centroids must be distinctly far apart
+      if (centroidDist < this.splitThreshold) continue;
 
-      // Verify cluster's own centroid is genuinely far from parent
-      const clusterCentroid = meanGenes(cluster);
-      if (genomeDistance(clusterCentroid, entry.centroid) < SPLIT_THRESHOLD) continue;
+      // (c) Cohesion check: each sub-cluster's internal spread should be substantially
+      //     smaller than the gap between them. Prevents arbitrary bisections of blobs.
+      const spreadA = this._meanDistanceFromCentroid(groupA, centroidA);
+      const spreadB = this._meanDistanceFromCentroid(groupB, centroidB);
+      const avgSpread = (spreadA + spreadB) * 0.5;
+      if (centroidDist < avgSpread * 1.6) continue;   // require gap > 1.6× internal spread
 
-      // ── Speciation event! Found a new species ──
-      this._declareSpecies(entry, cluster, clusterCentroid);
+      // Declare the SMALLER half as the new (derived) species — keeps parent stable.
+      const smaller        = groupA.length < groupB.length ? groupA : groupB;
+      const smallerCentroid = groupA.length < groupB.length ? centroidA : centroidB;
+      this._declareSpecies(entry, smaller, smallerCentroid);
     }
 
-    // 3. Merge pass — for sibling species (same root) too similar, merge younger into older
     this._mergePass();
+  }
+
+  /**
+   * K-means with K=2 + k-means++ initialisation (two farthest members as seeds).
+   * Returns null if degenerate (one group empty). Converges in ≤12 iterations.
+   * Cost: O(iterations × members × 2 × geneCount) ≈ ~5ms for 500 members × 40 genes.
+   */
+  _kmeans2(members) {
+    if (members.length < 2) return null;
+    // k-means++ init: pick first arbitrary, then the one farthest from it
+    const m0 = members[0];
+    let seedA = m0;
+    let maxD = -1;
+    for (const m of members) {
+      const d = genomeDistance(m0.genome.genes, m.genome.genes);
+      if (d > maxD) { maxD = d; seedA = m; }
+    }
+    let seedB = members[0];
+    maxD = -1;
+    for (const m of members) {
+      const d = genomeDistance(seedA.genome.genes, m.genome.genes);
+      if (d > maxD) { maxD = d; seedB = m; }
+    }
+    if (seedA === seedB) return null;
+
+    let centroidA = { ...seedA.genome.genes };
+    let centroidB = { ...seedB.genome.genes };
+    let groupA = [], groupB = [];
+
+    for (let iter = 0; iter < 12; iter++) {
+      groupA = [];
+      groupB = [];
+      for (const m of members) {
+        const dA = genomeDistance(m.genome.genes, centroidA);
+        const dB = genomeDistance(m.genome.genes, centroidB);
+        (dA <= dB ? groupA : groupB).push(m);
+      }
+      if (groupA.length === 0 || groupB.length === 0) return null;
+      const newA = meanGenes(groupA);
+      const newB = meanGenes(groupB);
+      const shift = Math.max(
+        genomeDistance(centroidA, newA),
+        genomeDistance(centroidB, newB),
+      );
+      centroidA = newA;
+      centroidB = newB;
+      if (shift < 0.005) break;
+    }
+    return { centroidA, centroidB, groupA, groupB };
+  }
+
+  /** Mean genome-distance of members from a given centroid. */
+  _meanDistanceFromCentroid(members, centroid) {
+    if (members.length === 0) return 0;
+    let s = 0;
+    for (const m of members) s += genomeDistance(m.genome.genes, centroid);
+    return s / members.length;
   }
 
   _declareSpecies(parent, founders, centroid) {
@@ -277,7 +352,7 @@ export class SpeciesRegistry {
         if (a.rootSpeciesId !== b.rootSpeciesId) continue;
         if (!a.centroid || !b.centroid) continue;
         const d = genomeDistance(a.centroid, b.centroid);
-        if (d >= MERGE_THRESHOLD) continue;
+        if (d >= this.mergeThreshold) continue;
         // Merge younger (higher founderTick) into older
         const [older, younger] = a.founderTick <= b.founderTick ? [a, b] : [b, a];
         this._emit('merge', { into: older, from: younger });

@@ -57,6 +57,8 @@ export const GENES = {
   meatAffinity:   { cat: 'DIET', min: 0.0, max: 1.0, init: [0.35, 0.65], desc: 'preference for hunting prey', fmt: 'unit' },
   plantAffinity:  { cat: 'DIET', min: 0.0, max: 1.0, init: [0.35, 0.65], desc: 'preference for grazing',       fmt: 'unit' },
   carcassAppeal:  { cat: 'DIET', min: 0.0, max: 1.0, init: [0.40, 0.70], desc: 'willingness to scavenge',      fmt: 'unit' },
+  preySpecialization: { cat: 'DIET', min: 0.0, max: 1.0, init: [0.20, 0.50], desc: 'strictness of preferred prey size — 0 generalist 1 specialist', fmt: 'unit' },
+  idealPreyRatio:     { cat: 'DIET', min: 0.10, max: 1.20, init: [0.30, 0.60], desc: 'preferred prey size / own size ratio', fmt: 'unit' },
   grassAffinity:  { cat: 'DIET', min: 0.0, max: 1.0, init: [0.10, 0.30], desc: 'taste for plains grass',       fmt: 'unit' },
   treeAffinity:   { cat: 'DIET', min: 0.0, max: 1.0, init: [0.10, 0.30], desc: 'taste for forest browse',      fmt: 'unit' },
   algaeAffinity:  { cat: 'DIET', min: 0.0, max: 1.0, init: [0.10, 0.30], desc: 'taste for aquatic algae',      fmt: 'unit' },
@@ -87,6 +89,7 @@ export const GENES = {
   reproductionAge:      { cat: 'REPRODUCTION', min: 15,   max: 250, init: [60, 100], desc: 'maturation age (s)',     fmt: 'num' },
   reproductionCooldown: { cat: 'REPRODUCTION', min: 20,   max: 300, init: [70, 130], desc: 'cooldown (s)',           fmt: 'num' },
   fertility:            { cat: 'REPRODUCTION', min: 0.50, max: 1.50, init: [0.80, 1.20], desc: 'successful spawn prob', fmt: 'pct' },
+  fertilitySuppression: { cat: 'REPRODUCTION', min: 0.0,  max: 1.0,  init: [0.30, 0.60], desc: 'fertility loss under local crowding (Allee inverse)', fmt: 'unit' },
 
   // ─── AESTHETIC ────────────────────────────────
   colorR:       { cat: 'AESTHETIC', min: 0.70, max: 1.30, init: [0.88, 1.12], desc: 'red tint',   fmt: 'pct' },

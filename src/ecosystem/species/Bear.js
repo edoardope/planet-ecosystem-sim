@@ -38,6 +38,9 @@ export const BEAR_CONFIG = {
     crowdTolerance:       [1, 3],
     overpopResponse:      [0.30, 0.55],
     adaptivity:           [0.35, 0.55],
+    fertilitySuppression: [0.50, 0.75],     // strong K-strategist
+    preySpecialization:   [0.05, 0.25],     // true generalist omnivore
+    idealPreyRatio:       [0.30, 0.80],
   },
 };
 

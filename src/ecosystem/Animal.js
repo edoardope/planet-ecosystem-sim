@@ -113,6 +113,18 @@ export class Animal {
     this._socialDir    = null;       // { angle, weight } | null
     this._socialTimer  = Math.random() * 1.5;
 
+    // Navigation state (Phase A+B nav upgrade)
+    this._failedDirs    = [];        // ring buffer: {angle, time} — recent failed lookaheads
+    this._stuckTimer    = 0;         // s spent failing to approach target
+    this._stuckLastPos  = null;      // last sampled position for stuck check
+    this._stuckCheckAt  = 0;         // simTime of next stuck check
+    this._wallFollow    = null;      // { side: ±1, expires: simTime } when contour-following an obstacle
+
+    // Kin awareness — count of same-lineage neighbours within local radius.
+    // Refreshed by _updateSocialSteering (~1.5s cadence). Used by predation tolerance
+    // for territorial / crowding-driven stress.
+    this._kinNeighborsCount = 0;
+
     // Spatial memory — gene-driven zone-based learning (see AnimalMemory.js)
     this.memory = new AnimalMemory(g.adaptivity);
     this._lastHp = this.hp;       // for HP-loss event detection
@@ -135,10 +147,22 @@ export class Animal {
   }
 
   // Returns the smoothed normal between previous and current sim positions.
-  // alpha=0 → previous, alpha=1 → current (default).
-  getInterpNormal(alpha = 1) {
-    if (alpha >= 1 || !this._prevNormal) return this.surfaceNormal;
-    return this._interpNormal.copy(this._prevNormal).lerp(this.surfaceNormal, alpha).normalize();
+  // Computes its own alpha from `_lastTickRealMs` vs `world.renderRealMs` so the
+  // interpolation spans the animal's actual stagger period (~300ms), not the
+  // global 100ms sim tick (which caused freezes between non-tick frames).
+  // Accepts an optional fallback alpha for callers that pre-compute it (legacy).
+  getInterpNormal(fallbackAlpha = 1) {
+    if (!this._prevNormal) return this.surfaceNormal;
+    const w = this._world;
+    if (w?.renderRealMs != null && this._lastTickRealMs != null && w.animalTickPeriodMs) {
+      const t = (w.renderRealMs - this._lastTickRealMs) / w.animalTickPeriodMs;
+      if (t >= 1) return this.surfaceNormal;
+      const a = Math.max(0, t);
+      return this._interpNormal.copy(this._prevNormal).lerp(this.surfaceNormal, a).normalize();
+    }
+    // Fallback: use the alpha caller provided (pre-staggered behaviour)
+    if (fallbackAlpha >= 1) return this.surfaceNormal;
+    return this._interpNormal.copy(this._prevNormal).lerp(this.surfaceNormal, fallbackAlpha).normalize();
   }
 
   tick(dt, world) {
@@ -168,6 +192,31 @@ export class Animal {
       if (cell) this.memory.noteVisit(cell.zoneId, world.simTime);
     }
     this.memory.decay(world.simTime);
+
+    // Stuck detection — release target if we have one but aren't approaching it
+    if (world.simTime >= this._stuckCheckAt) {
+      this._stuckCheckAt = world.simTime + 2;
+      const tn = this.target?.surfaceNormal ?? this.target?.normal ?? this.target;
+      if (tn && tn.distanceTo) {
+        const distNow = this.surfaceNormal.distanceTo(tn);
+        const prevDist = this._stuckPrevDist;
+        if (prevDist != null && distNow >= prevDist - 0.01) {
+          this._stuckTimer += 2;
+          if (this._stuckTimer > 10) {
+            // Give up this target; FSM will pick a new one next tick
+            this.target = null;
+            this._stuckTimer = 0;
+            this._stuckPrevDist = null;
+          }
+        } else {
+          this._stuckTimer = 0;
+        }
+        this._stuckPrevDist = distNow;
+      } else {
+        this._stuckTimer = 0;
+        this._stuckPrevDist = null;
+      }
+    }
 
     // HP-loss event → strong negative safety update on current zone
     const hpDelta = (this._lastHp ?? this.hp) - this.hp;
@@ -311,7 +360,7 @@ export class Animal {
     return this._isValidNormal(_tmpVec2);
   }
 
-  // Move toward a target surfaceNormal (with predictive obstacle avoidance)
+  // Move toward a target surfaceNormal (with predictive obstacle avoidance + wall-following)
   moveToward(targetNormal, dt, speed) {
     if (!targetNormal) return;
     const spd = this._effSpeed(speed) * dt;
@@ -324,8 +373,22 @@ export class Animal {
     const dot = _tmpVec.dot(this.surfaceNormal);
     _tmpVec.addScaledVector(this.surfaceNormal, -dot).normalize();
 
-    // If desired direction would lead off a cliff (forbidden biome), steer around it
+    const directValid = this._lookAheadValid(_tmpVec);
+
+    // Wall-follow management: exit if direct path opened or time up; rotate if active
+    if (this._wallFollow && this._world) {
+      if (this._world.simTime > this._wallFollow.expires || directValid) {
+        this._wallFollow = null;
+      } else {
+        // Hijack the desired direction to ~90° along chosen side of the obstacle
+        _tmpVec.applyAxisAngle(this.surfaceNormal, this._wallFollow.side * Math.PI / 2);
+      }
+    }
+
+    // If desired direction (possibly rotated) is invalid, fall back to scored steer
     if (!this._lookAheadValid(_tmpVec)) {
+      // Persistent block → enter wall-follow next call
+      if (!this._wallFollow) this._enterWallFollow();
       this._steerAround(_tmpVec, dt, speed);
       return;
     }
@@ -333,8 +396,22 @@ export class Animal {
     const candidate = this.surfaceNormal.clone()
       .addScaledVector(_tmpVec, Math.min(spd / PLANET_RADIUS, len));
     if (!this._commitMove(candidate)) {
+      if (!this._wallFollow) this._enterWallFollow();
       this._steerAround(_tmpVec, dt, speed);
     }
+  }
+
+  /** Begin wall-following an obstacle. Picks the side with fewer recent failures. */
+  _enterWallFollow() {
+    if (this._wallFollow || !this._world) return;
+    let leftFails = 0, rightFails = 0;
+    for (const f of this._failedDirs) {
+      if (f.angle < 0) leftFails++;
+      else if (f.angle > 0) rightFails++;
+    }
+    // Pick the side with FEWER failures (more room over there). Default left.
+    const side = rightFails < leftFails ? +1 : -1;
+    this._wallFollow = { side, expires: this._world.simTime + 8 };
   }
 
   // Move in a tangent-space direction (with predictive avoidance)
@@ -350,26 +427,104 @@ export class Animal {
     }
   }
 
-  // Rotate the desired direction around surfaceNormal at various angles
-  // until one is passable. Animals smoothly curve around obstacles.
+  /**
+   * Multi-ray scored steering — replaces fixed-rotation _steerAround.
+   * Samples N candidate directions in a fan around `desiredDir` and picks the
+   * highest-scoring valid one. Score balances:
+   *   + alignment with the originally desired direction
+   *   - sharp-turn penalty (smooth motion)
+   *   - recent-failure penalty (obstacle memory: don't insist on dead-ends)
+   *   + memory safety bias (lightly prefer zones we know are safe)
+   */
   _steerAround(desiredDir, dt, speed) {
     const spd = this._effSpeed(speed) * dt / PLANET_RADIUS;
-    // Try angles in order: small adjustments first, then larger
-    const angles = [
-      Math.PI * 0.20, -Math.PI * 0.20,
-      Math.PI * 0.40, -Math.PI * 0.40,
-      Math.PI * 0.60, -Math.PI * 0.60,
-      Math.PI * 0.85, -Math.PI * 0.85,
-    ];
-    for (const a of angles) {
+    // 9 angles symmetric around 0, denser near center (prefers small turns)
+    const ANGLES = [0, -25, 25, -50, 50, -80, 80, -120, 120].map(d => d * Math.PI / 180);
+    let best = null, bestScore = -Infinity;
+    for (const a of ANGLES) {
       const rotated = desiredDir.clone().applyAxisAngle(this.surfaceNormal, a);
-      // Verify rotated direction is also clear ahead
-      if (!this._lookAheadValid(rotated, 0.3)) continue;
-      const candidate = this.surfaceNormal.clone().addScaledVector(rotated, spd);
+      if (!this._lookAheadValid(rotated, 0.45)) {
+        // Record failed direction in obstacle memory
+        this._recordFailedDirection(a);
+        continue;
+      }
+      // Score: prefer small turns, avoid recently-failed angles, gentle memory pull
+      const turnPenalty   = -Math.abs(a) * 0.25;
+      const failPenalty   = this._recentFailurePenalty(a) * -2.0;
+      const memoryBoost   = this._navMemoryBoost(rotated) * 0.15;
+      const score = turnPenalty + failPenalty + memoryBoost;
+      if (score > bestScore) { bestScore = score; best = rotated; }
+    }
+    if (best) {
+      const candidate = this.surfaceNormal.clone().addScaledVector(best, spd);
       if (this._commitMove(candidate)) return;
     }
-    // Truly cornered — randomize wander angle for next tick
+    // Truly cornered — fully randomize for the next tick
     this._wanderAngle = Math.random() * Math.PI * 2;
+    this._failedDirs.length = 0;     // forget everything, start fresh
+  }
+
+  /** Append a (failed direction) entry; prune entries older than 6s. */
+  _recordFailedDirection(angle) {
+    const now = this._world?.simTime ?? 0;
+    this._failedDirs.push({ angle, time: now });
+    // Bound by both age (6s) and size (10) — cheap O(N) prune
+    const cutoff = now - 6;
+    while (this._failedDirs.length > 0 && this._failedDirs[0].time < cutoff) {
+      this._failedDirs.shift();
+    }
+    if (this._failedDirs.length > 10) this._failedDirs.shift();
+  }
+
+  /** 0..1 penalty if the candidate angle is within ~30° of a recent failure. */
+  _recentFailurePenalty(candidateAngle) {
+    if (this._failedDirs.length === 0) return 0;
+    const now = this._world?.simTime ?? 0;
+    let worst = 0;
+    for (const { angle, time } of this._failedDirs) {
+      const ageFactor = Math.max(0, 1 - (now - time) / 6);
+      const angDiff = Math.abs(candidateAngle - angle);
+      const proximity = Math.max(0, 1 - angDiff / (Math.PI / 6));   // within 30°
+      worst = Math.max(worst, ageFactor * proximity);
+    }
+    return worst;
+  }
+
+  /**
+   * Predict prey position ~0.4s ahead using its recent velocity (surfaceNormal - _prevNormal).
+   * Returns a tangent-plane vec3 (the position, not direction). Falls back to current if no _prevNormal.
+   * Lead amount scaled by predator's perception (more perceptive = better extrapolation).
+   */
+  _leadPreyPosition(prey) {
+    const cur = prey.surfaceNormal;
+    const prev = prey._prevNormal;
+    if (!prev) return cur;
+    // Velocity = (cur - prev) per sim tick. We extrapolate ~3-5 ticks.
+    const lead = 3 + this.genome.genes.perception * 2;     // 3..5 with perception 1..1.6
+    _tmpVec2.copy(cur).sub(prev);
+    return _tmpVec.copy(cur).addScaledVector(_tmpVec2, lead).normalize();
+  }
+
+  /**
+   * Memory-derived boost for a candidate direction. Hot-path optimized:
+   * single Map.get + direct field reads (vs 3 effectiveScore calls).
+   *  + safetyScore × familiarity
+   *  - rivalScore × familiarity × 0.5
+   *  + preyScore × familiarity × 0.5 (hunters only)
+   * Returns 0 for unknown zones (no movement bias when ignorant).
+   */
+  _navMemoryBoost(dir) {
+    if (!this.memory || !this._world || this.memory.zones.size === 0) return 0;
+    const lookDist = (this.genome.genes.speed * 0.6) / PLANET_RADIUS;
+    _tmpVec2.copy(this.surfaceNormal).addScaledVector(dir, lookDist).normalize();
+    const cellIdx = worldPosToCell(_tmpVec2);
+    const cell = this._world.cells[cellIdx];
+    if (!cell) return 0;
+    const z = this.memory.zones.get(cell.zoneId);
+    if (!z) return 0;
+    const fam = 0.3 + z.familiarity * 0.7;
+    const hunterPrey = this.phenotype?.canHunt ? z.preyScore * 0.5 : 0;
+    return (z.safetyScore - z.rivalScore * 0.5 + hunterPrey) * fam;
   }
 
   // React to being attacked by a same-species individual.
@@ -417,6 +572,10 @@ export class Animal {
       if (n.isDead) continue;
       if ((n.age ?? 0) < 20) continue;
       if (n.fsm?.current === 'MATING') continue;
+      // Skip close kin — don't fight family even when crowded. Same gene-space
+      // metric used by speciation/breeding so behavior is coherent.
+      const kinDist = this.genome.distanceTo(n.genome);
+      if (kinDist < 0.10) continue;
       if (!pick || n.surfaceNormal.distanceTo(this.surfaceNormal) < pick.surfaceNormal.distanceTo(this.surfaceNormal)) {
         pick = n;
       }
@@ -437,6 +596,8 @@ export class Animal {
     const sid = this.speciesId ?? this.species;
     const neighbors = w._getNearbyAnimals(this, 3)
       .filter(a => a !== this && (a.speciesId ?? a.species) === sid);
+    // Cache for predation tolerance crowdStress computation.
+    this._kinNeighborsCount = neighbors.length;
 
     // Carcass awareness — opportunistic learning. Throttled (every other social cycle) + capped.
     this._carcassCheckParity = (this._carcassCheckParity ?? 0) ^ 1;
@@ -885,7 +1046,11 @@ export class Animal {
             ? a.target.remainingFood > 0 && !a.target.isExpired
             : !a.target.isDead);
           if (targetValid) {
-            a.moveToward(a.target.surfaceNormal, dt, 1.7);
+            // Lead a moving prey; carcasses don't move so use surfaceNormal directly
+            const aimPoint = a._huntingCarcass
+              ? a.target.surfaceNormal
+              : a._leadPreyPosition(a.target);
+            a.moveToward(aimPoint, dt, 1.7);
           } else {
             a.wander(dt);
             if (a._searchTimer > 1.5) {

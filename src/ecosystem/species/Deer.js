@@ -38,6 +38,7 @@ export const DEER_CONFIG = {
     crowdTolerance:       [8, 20],
     overpopResponse:      [0.00, 0.15],
     adaptivity:           [0.25, 0.45],
+    fertilitySuppression: [0.30, 0.55],
   },
 };
 

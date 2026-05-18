@@ -38,6 +38,9 @@ export const WOLF_CONFIG = {
     crowdTolerance:       [4, 10],
     overpopResponse:      [0.10, 0.25],
     adaptivity:           [0.40, 0.60],
+    fertilitySuppression: [0.40, 0.65],     // K-strategist — pack hunters self-limit
+    preySpecialization:   [0.35, 0.60],
+    idealPreyRatio:       [0.40, 0.80],     // prefer prey ~half their size to slightly bigger
   },
 };
 

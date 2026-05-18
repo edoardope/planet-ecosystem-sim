@@ -39,6 +39,9 @@ export const SHARK_CONFIG = {
     crowdTolerance:       [1, 2],
     overpopResponse:      [0.55, 0.85],
     adaptivity:           [0.30, 0.50],
+    fertilitySuppression: [0.55, 0.80],     // apex K-strategist
+    preySpecialization:   [0.40, 0.65],
+    idealPreyRatio:       [0.25, 0.60],     // wide range — eats fish AND dolphins
   },
 };
 

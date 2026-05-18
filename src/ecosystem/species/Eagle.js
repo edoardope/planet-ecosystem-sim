@@ -43,6 +43,9 @@ export const EAGLE_CONFIG = {
     crowdTolerance:       [1, 2],
     overpopResponse:      [0.35, 0.60],
     adaptivity:           [0.45, 0.65],
+    fertilitySuppression: [0.45, 0.70],
+    preySpecialization:   [0.30, 0.55],
+    idealPreyRatio:       [0.20, 0.50],     // small prey from above
   },
 };
 
