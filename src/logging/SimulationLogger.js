@@ -347,6 +347,7 @@ export class SimulationLogger {
     let canFlyCount  = 0;
     let huntCount    = 0;
     let grazeCount   = 0;
+    let maleCount    = 0;
     let maxGen = 0, maxDep = 0;
 
     for (let i = 0; i < n; i++) {
@@ -371,6 +372,7 @@ export class SimulationLogger {
       if (a.canHunt)  huntCount++;
       if (a.canGraze) grazeCount++;
       if (a.flightAltitude > 3) canFlyCount++;
+      if (a.sex === 1) maleCount++;     // 1 = M, 0 = F
 
       const cell = this.world.cells[a.cellIdx];
       if (cell != null) {
@@ -427,6 +429,12 @@ export class SimulationLogger {
       canHuntCount:  huntCount,
       canGrazeCount: grazeCount,
       canFlyCount:   canFlyCount,
+
+      // sex demographics (Mendelian XY) — useful for detecting demographic
+      // bottlenecks where a sex skew threatens reproduction
+      maleCount,
+      femaleCount: n - maleCount,
+      sexRatioM:   n > 0 ? maleCount / n : 0,
 
       // spatial
       biomeDist,

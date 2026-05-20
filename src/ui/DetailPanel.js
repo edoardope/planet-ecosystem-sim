@@ -102,7 +102,8 @@ export class DetailPanel {
     const cfg = animal.config;
     const g   = animal.genome.genes;
     this.icon.textContent = cfg.icon;
-    this.name.textContent = animal.speciesId ?? cfg.name;
+    const sexSym = animal.sex === 1 ? ' ♂' : (animal.sex === 0 ? ' ♀' : '');
+    this.name.textContent = (animal.speciesId ?? cfg.name) + sexSym;
     this.idEl.textContent = '#' + animal.id;
     this.diet.textContent = animal.derivedDiet;
     this.speed.textContent = (g.speed ?? 0).toFixed(1) + ' u/s';

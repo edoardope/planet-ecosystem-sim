@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { PLANET_RADIUS, GRID_SIZE, BIOME } from '../constants.js';
 
-const CELL_SIZE = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE) * 1.7;
 const MAX_INSTANCES = 80000;
 
 const WATER_BIOMES = new Set([BIOME.DEEP_OCEAN, BIOME.SHALLOW_OCEAN]);
@@ -12,6 +11,9 @@ const WATER_BIOMES = new Set([BIOME.DEEP_OCEAN, BIOME.SHALLOW_OCEAN]);
  */
 export class FrozenRenderer {
   constructor(scene) {
+    // Compute CELL_SIZE at CONSTRUCTION time (not module load) so it picks
+    // up the current PLANET_RADIUS for this simulation's world size.
+    const CELL_SIZE = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE) * 1.7;
     const geo = new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE);
 
     const snowMat = new THREE.MeshLambertMaterial({

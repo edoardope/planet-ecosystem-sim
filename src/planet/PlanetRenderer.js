@@ -27,16 +27,25 @@ const FACE_CONFIGS = [
 const BIOME_HEIGHT_BONUS = {
   [BIOME.DEEP_OCEAN]:    0,    // sea floor renders as the skirt below
   [BIOME.SHALLOW_OCEAN]: 0,
-  [BIOME.BEACH]:         2,
-  [BIOME.PLAINS]:        4,
-  [BIOME.FOREST]:        8,
-  [BIOME.HILLS]:        15,
-  [BIOME.MOUNTAINS]:    25,
-  [BIOME.PEAKS]:        38,
+  [BIOME.BEACH]:         3,
+  [BIOME.PLAINS]:        6,
+  [BIOME.FOREST]:       12,
+  [BIOME.HILLS]:        22,
+  [BIOME.MOUNTAINS]:    35,
+  [BIOME.PEAKS]:        52,
 };
 const SEA_LEVEL_NOISE  = 0.46;
-const HEIGHT_NOISE_AMP = 45;   // (cell.height - SEA_LEVEL) × this → relief from noise
+const HEIGHT_NOISE_AMP = 60;   // (cell.height - SEA_LEVEL) × this → relief from noise
 const SMOOTH_PASSES    = 4;    // box-blur passes over corner heights (more = softer cliffs)
+
+// Per-world relief multiplier. 1.0 = baseline shown above (PEAKS up to ~+77).
+// 0.0 = perfectly flat planet (no biome relief — only colour distinguishes).
+// 2.5 = very dramatic (PEAKS up to ~+190, mountains poke out steeply).
+// Set BEFORE constructing PlanetRenderer / generating cells via setReliefScale().
+let RELIEF_SCALE = 1.0;
+export function setReliefScale(s) {
+  RELIEF_SCALE = Math.max(0, s);
+}
 
 /**
  * Returns the radial distance at which a cell should be rendered.
@@ -50,7 +59,9 @@ export function visualHeightOf(cell) {
   if (cell.biome >= BIOME.BEACH) {
     const elev   = Math.max(0, (cell.height ?? SEA_LEVEL_NOISE) - SEA_LEVEL_NOISE);
     const bonus  = BIOME_HEIGHT_BONUS[cell.biome] ?? 0;
-    h = PLANET_RADIUS + elev * HEIGHT_NOISE_AMP + bonus;
+    // Both noise + biome bonus scale with RELIEF_SCALE so the user can dial the
+    // whole terrain from "billiard ball" (0) to "spiky alien world" (2-3×).
+    h = PLANET_RADIUS + (elev * HEIGHT_NOISE_AMP + bonus) * RELIEF_SCALE;
   }
   cell.visualHeight = h;
   // Also overwrite cell.position (originally set in PlanetGeometry with the old
@@ -194,6 +205,67 @@ export class PlanetRenderer {
       }
     }
 
+    // STEP D: BLENDED CORNER COLORS — each grid corner takes the average of
+    // its 1-4 touching cells' biome colors. The vertex-write loop later reads
+    // colors from this table instead of the cell's own biome color, so the
+    // mesh fades smoothly across biome boundaries (Gouraud interpolation within
+    // each cell triangle) instead of showing hard stair-step square edges.
+    const cornerCR = [];
+    const cornerCG = [];
+    const cornerCB = [];
+    const _tmpColor = new THREE.Color();
+    for (let face = 0; face < 6; face++) {
+      const rArr = new Float32Array((N + 1) * (N + 1));
+      const gArr = new Float32Array((N + 1) * (N + 1));
+      const bArr = new Float32Array((N + 1) * (N + 1));
+      const ctArr = new Uint8Array((N + 1) * (N + 1));
+      for (let rr = 0; rr <= N; rr++) {
+        for (let cc = 0; cc <= N; cc++) {
+          let sR = 0, sG = 0, sB = 0, ct = 0;
+          for (const [dc, dr] of [[-1,-1], [0,-1], [-1,0], [0,0]]) {
+            const c = cc + dc, r = rr + dr;
+            if (c < 0 || c >= N || r < 0 || r >= N) continue;
+            const cell = this.cells[face * cellsPerFace + r * N + c];
+            _tmpColor.set(BIOME_COLORS[cell.biome]);
+            sR += _tmpColor.r;
+            sG += _tmpColor.g;
+            sB += _tmpColor.b;
+            ct++;
+          }
+          const idx = rr * (N + 1) + cc;
+          if (ct > 0) {
+            rArr[idx] = sR / ct;
+            gArr[idx] = sG / ct;
+            bArr[idx] = sB / ct;
+          }
+          ctArr[idx] = ct;
+        }
+      }
+      cornerCR.push(rArr); cornerCG.push(gArr); cornerCB.push(bArr);
+    }
+    // Cross-face seam pass for colors (same buckets as heights/normals).
+    // At cube edges/vertices the touching cells from another face contribute
+    // too — without this, the seam shows a sharp color step.
+    for (const list of this._seamBuckets.values()) {
+      if (list.length <= 1) continue;
+      let sR = 0, sG = 0, sB = 0;
+      for (let i = 0; i < list.length; i++) {
+        const [f, ix] = list[i];
+        sR += cornerCR[f][ix];
+        sG += cornerCG[f][ix];
+        sB += cornerCB[f][ix];
+      }
+      const avgR = sR / list.length;
+      const avgG = sG / list.length;
+      const avgB = sB / list.length;
+      for (let i = 0; i < list.length; i++) {
+        const [f, ix] = list[i];
+        cornerCR[f][ix] = avgR;
+        cornerCG[f][ix] = avgG;
+        cornerCB[f][ix] = avgB;
+      }
+    }
+
     // 4 vertices per cell, 6 indices per cell (2 triangles).
     // Cells still get unique vertices so they can carry per-cell biome colors —
     // adjacent cells overlap exactly because they read from the same shared
@@ -234,11 +306,12 @@ export class PlanetRenderer {
     for (let face = 0; face < 6; face++) {
       const cfg = FACE_CONFIGS[face];
       const heights = cornerH[face];
+      const colR = cornerCR[face];
+      const colG = cornerCG[face];
+      const colB = cornerCB[face];
       for (let r = 0; r < N; r++) {
         for (let c = 0; c < N; c++) {
           const cellFlat = face * cellsPerFace + r * N + c;
-          const cell = this.cells[cellFlat];
-          const color = new THREE.Color(BIOME_COLORS[cell.biome]);
 
           const corners = [
             [c    , r    ],
@@ -251,14 +324,18 @@ export class PlanetRenderer {
           for (let k = 0; k < 4; k++) {
             const [cc, rr] = corners[k];
             const [nx, ny, nz] = cornerNormal(cfg, cc, rr);
-            const h = heights[rr * (N + 1) + cc];
+            const cornerIdx = rr * (N + 1) + cc;
+            const h = heights[cornerIdx];
             const px = nx * h, py = ny * h, pz = nz * h;
             positions[vIdx * 3 + 0] = px;
             positions[vIdx * 3 + 1] = py;
             positions[vIdx * 3 + 2] = pz;
-            colors[vIdx * 3 + 0] = color.r;
-            colors[vIdx * 3 + 1] = color.g;
-            colors[vIdx * 3 + 2] = color.b;
+            // BLENDED color: read from per-corner table (avg of touching cells)
+            // → smooth gradient transitions across biome boundaries instead of
+            // hard 90° stair-steps.
+            colors[vIdx * 3 + 0] = colR[cornerIdx];
+            colors[vIdx * 3 + 1] = colG[cornerIdx];
+            colors[vIdx * 3 + 2] = colB[cornerIdx];
             cornerPts[k].set(px, py, pz);
             vIdx++;
           }
@@ -394,7 +471,23 @@ export class PlanetRenderer {
     // near the cube-face seams and closes the underside of ocean cells.
     const skirtGeo = new THREE.SphereGeometry(PLANET_RADIUS - 0.5, 32, 16);
     const skirtMat = new THREE.MeshBasicMaterial({ color: 0x0a1a3a });
-    const skirt = new THREE.Mesh(skirtGeo, skirtMat);
-    this.scene.add(skirt);
+    this.skirt = new THREE.Mesh(skirtGeo, skirtMat);
+    this.scene.add(this.skirt);
+  }
+
+  /** Remove all scene objects this renderer added (planet mesh + skirt).
+   *  Called by SimRunner.dispose() so resizing the world between sims
+   *  doesn't leave stale large skirts that enclose smaller new planets. */
+  dispose() {
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh.geometry?.dispose();
+      this.mesh.material?.dispose();
+    }
+    if (this.skirt) {
+      this.scene.remove(this.skirt);
+      this.skirt.geometry?.dispose();
+      this.skirt.material?.dispose();
+    }
   }
 }

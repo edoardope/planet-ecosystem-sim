@@ -39,6 +39,8 @@ export class WorldEditor {
                 <button class="ghost" id="we-rand">🎲</button>
               </div>
             </div>
+            <div class="form-row" id="we-param-size"></div>
+            <div class="form-row" id="we-param-relief"></div>
             <div class="form-row" id="we-param-sea"></div>
             <div class="form-row" id="we-param-mtn"></div>
             <div class="form-row" id="we-param-clim"></div>
@@ -99,6 +101,8 @@ export class WorldEditor {
         valEl.textContent = parseFloat(input.value).toFixed(2) + unit;
       });
     };
+    make('we-param-size',   'World size',     0.5,  2.0,  0.05, params.radiusMul   ?? 1.0, '×');
+    make('we-param-relief', 'Terrain relief', 0.0,  2.5,  0.05, params.reliefScale ?? 1.0, '×');
     make('we-param-sea',  'Sea level',     0.25, 0.55, 0.01, params.seaLevel);
     make('we-param-mtn',  'Mountain bias', -0.2, 0.2,  0.01, params.mountainBias);
     make('we-param-clim', 'Climate warm band', 0, 1, 0.05, params.climateBand);
@@ -111,6 +115,8 @@ export class WorldEditor {
     const seed = parseInt(this.el.querySelector('#we-seed').value, 10) || 1337;
     const params = {
       ...DEFAULT_WORLD_PARAMS,
+      radiusMul:    parseFloat(this.el.querySelector('[data-key="we-param-size"]').value),
+      reliefScale:  parseFloat(this.el.querySelector('[data-key="we-param-relief"]').value),
       seaLevel:     parseFloat(this.el.querySelector('[data-key="we-param-sea"]').value),
       mountainBias: parseFloat(this.el.querySelector('[data-key="we-param-mtn"]').value),
       climateBand:  parseFloat(this.el.querySelector('[data-key="we-param-clim"]').value),

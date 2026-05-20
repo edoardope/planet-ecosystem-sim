@@ -1,6 +1,21 @@
 export const GRID_SIZE = 256;
-export const PLANET_RADIUS = 625;
-export const CELL_ARC_LENGTH = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE);
+// PLANET_RADIUS / CELL_ARC_LENGTH are MUTABLE via setPlanetRadius() so each
+// simulation can configure its own world size. ES module `let` exports are
+// live bindings — every importer reads the current value on each access.
+// Default 625 matches the size used since the +25% world bump.
+export let PLANET_RADIUS = 625;
+export let CELL_ARC_LENGTH = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE);
+
+/**
+ * Set the planet radius for the next simulation. MUST be called BEFORE
+ * generatePlanet() / new World() / any renderer construction — those snapshot
+ * positions at the current radius. Recomputes CELL_ARC_LENGTH so the cell
+ * grid stays geometrically consistent.
+ */
+export function setPlanetRadius(r) {
+  PLANET_RADIUS = r;
+  CELL_ARC_LENGTH = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE);
+}
 
 export const BIOME = {
   DEEP_OCEAN:    0,

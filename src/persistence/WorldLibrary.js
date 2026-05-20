@@ -10,6 +10,17 @@ export const DEFAULT_WORLD_PARAMS = {
   axialTilt:     0.26,
   dayLengthSec:  90,
   yearMultiplier: 8,    // year length = day × this
+  // World size as a multiplier of the baseline planet radius (625).
+  // 0.5 = small fast-paced world; 1.0 = default; 2.0 = huge sandbox.
+  // Affects: planet mesh, cell area (cells grow proportionally → fewer animals
+  // per cell at larger sizes), perception/flee/mating distances (all scale with
+  // PLANET_RADIUS), camera position, day-night sun distance.
+  radiusMul:     1.0,
+  // Terrain relief multiplier (cosmetic). 0 = perfectly smooth sphere,
+  // 1 = default mountain/hill profile, 2.5 = dramatic alien peaks. Zero
+  // impact on simulation (heights are visual only — sim math uses the
+  // spherical baseline).
+  reliefScale:   1.0,
 };
 
 /** Record shape: { id, name, seed, params, createdAt } */

@@ -47,7 +47,12 @@ export class IntroAnimation {
       pr.mesh.material.needsUpdate = true;
     }
     this._previewPlanet = pr;
+    // Track BOTH the planet mesh AND its skirt so dispose() removes both.
+    // (PlanetRenderer also adds an internal skirt sphere at PLANET_RADIUS-0.5;
+    // forgetting it leaves a stale dark blue sphere in the scene that can
+    // enclose smaller planets created later by a sim with radiusMul<1.)
     this._sceneObjects.push(pr.mesh);
+    if (pr.skirt) this._sceneObjects.push(pr.skirt);
     return pr;
   }
 

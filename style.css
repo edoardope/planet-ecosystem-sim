@@ -227,6 +227,46 @@ body {
 }
 .modal-close:hover { color: #fff; }
 .modal-body { padding: 16px 18px; overflow-y: auto; }
+
+/* ─── Spawn panel ─── */
+.spawn-content { width: min(92vw, 460px); }
+#sp-list { display: flex; flex-direction: column; gap: 6px; }
+.sp-row {
+  display: grid;
+  grid-template-columns: 32px 1fr 56px 70px 72px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 5px;
+}
+.sp-row:hover { background: rgba(255, 255, 255, 0.07); }
+.sp-row-icon { font-size: 20px; text-align: center; }
+.sp-row-name { color: #dde; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
+.sp-row-alive {
+  color: #8aa; font-size: 11px; font-family: monospace;
+  text-align: right; padding-right: 4px;
+}
+.sp-row-count {
+  width: 100%;
+  background: rgba(0,0,0,0.35);
+  border: 1px solid rgba(255,255,255,0.12);
+  color: #fff; font-family: monospace; font-size: 13px;
+  border-radius: 3px;
+  padding: 4px 6px;
+}
+.sp-row-spawn {
+  background: rgba(120, 200, 120, 0.18);
+  border: 1px solid rgba(120, 200, 120, 0.45);
+  color: #b8e6b8;
+  padding: 5px 8px; border-radius: 3px;
+  font-size: 12px; cursor: pointer;
+  transition: all 0.12s;
+}
+.sp-row-spawn:hover { background: rgba(120, 200, 120, 0.32); color: #fff; }
+.sp-row-spawn.flash { background: rgba(120, 240, 120, 0.55); color: #fff; }
+.modal-footer .hint { color: #788; font-size: 11px; font-style: italic; }
 .modal-footer {
   display: flex;
   justify-content: flex-end;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 import { createNoiseFunctions } from '../planet/TerrainNoise.js';
 import { generatePlanet, worldPosToCell } from '../planet/PlanetGeometry.js';
-import { PlanetRenderer }   from '../planet/PlanetRenderer.js';
+import { PlanetRenderer, setReliefScale } from '../planet/PlanetRenderer.js';
 import { PlantRenderer }    from '../render/PlantRenderer.js';
 import { CarcassRenderer }  from '../render/CarcassRenderer.js';
 import { HpBarRenderer }    from '../render/HpBarRenderer.js';
@@ -15,10 +15,15 @@ import { SimControls, isHeadlessSpeed, headlessTarget } from '../ui/SimControls.
 import { DetailPanel }      from '../ui/DetailPanel.js';
 import { CameraController } from '../ui/CameraController.js';
 import { LogPanel }         from '../ui/LogPanel.js';
+import { SpawnPanel }       from '../ui/SpawnPanel.js';
 import { AnalyticsPanel }   from '../ui/AnalyticsPanel.js';
 import { SimulationLogger } from '../logging/SimulationLogger.js';
 
-import { PLANET_RADIUS, SIM_TICK_MS, BIOME_NAMES, GRID_SIZE } from '../constants.js';
+import { PLANET_RADIUS, SIM_TICK_MS, BIOME_NAMES, GRID_SIZE, setPlanetRadius } from '../constants.js';
+
+// Baseline radius (the const value before any per-world scaling). Each sim
+// resets to BASE_RADIUS × world.radiusMul at start.
+const BASE_RADIUS = 625;
 
 const ANIMAL_SIZE_REF = 2.4;   // must match AnimalRenderer's constant
 
@@ -51,12 +56,31 @@ export class SimRunner {
 
   start() {
     const cfg = this.config;
+    // --- Apply world size + terrain relief BEFORE any cell/renderer is built ---
+    // PLANET_RADIUS is snapshotted by anything computing positions at build
+    // time, and RELIEF_SCALE is read by visualHeightOf() the first time each
+    // cell's visual height is computed (cached thereafter). Both MUST be set
+    // before generatePlanet / new PlanetRenderer / new World.
+    const radiusMul   = cfg.worldConfig?.params?.radiusMul   ?? 1.0;
+    const reliefScale = cfg.worldConfig?.params?.reliefScale ?? 1.0;
+    setPlanetRadius(BASE_RADIUS * radiusMul);
+    setReliefScale(reliefScale);
+
     // --- Planet ---
     const seed = cfg.worldConfig?.seed ?? 1337;
     const { heightNoise, moistureNoise, plantNoise, seaPlantNoise } = createNoiseFunctions(seed);
     const cells = generatePlanet(heightNoise, moistureNoise, plantNoise, seaPlantNoise);
     const planetRenderer = new PlanetRenderer(this.scene, cells);
     this._sceneObjects.push(planetRenderer.mesh);
+
+    // Reposition camera + orbit controls for the new world size — keep the
+    // same RELATIVE distance so the user always sees roughly the whole planet.
+    this.camera.position.set(0, 0, PLANET_RADIUS * 2.6);
+    if (this.controls) {
+      this.controls.minDistance = PLANET_RADIUS * 1.12;
+      this.controls.maxDistance = PLANET_RADIUS * 6.0;
+      this.controls.update();
+    }
 
     // --- World ---
     const world = new World(cells, cfg.evolutionConfig ?? {});
@@ -98,6 +122,11 @@ export class SimRunner {
     });
     const logPanel    = new LogPanel(logger);
     const analytics   = new AnalyticsPanel(logger, creatureConfigs);
+    const spawnPanel  = new SpawnPanel({ world, creatureConfigs });
+    const btnSpawn = document.getElementById('btn-spawn');
+    const onSpawnClick = () => spawnPanel.open();
+    btnSpawn?.addEventListener('click', onSpawnClick);
+    if (btnSpawn) this._listeners.push({ target: btnSpawn, event: 'click', handler: onSpawnClick });
 
     let simSpeed = 1;
     const simControls = new SimControls(s => { simSpeed = s; this._simSpeed = s; });
@@ -368,6 +397,10 @@ export class SimRunner {
       this.scene.remove(obj);
     }
     this._sceneObjects = [];
+    // PlanetRenderer owns a skirt sphere that ISN'T in _sceneObjects;
+    // its own dispose() removes both planet mesh + skirt to avoid leftover
+    // large spheres enclosing smaller new planets on next sim start.
+    this._handles?.planetRenderer?.dispose?.();
     // Best-effort: hide panels (DOM survives for next runner)
     document.getElementById('detail-panel')?.classList.add('hidden');
     document.getElementById('hover-info')?.classList.add('hidden');

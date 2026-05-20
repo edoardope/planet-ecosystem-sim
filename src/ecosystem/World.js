@@ -433,12 +433,15 @@ export class World {
   findNearestMate(animal) {
     const sameLineage = (other) => (other.speciesId ?? other.species) === (animal.speciesId ?? animal.species);
     const compatible = (other) => animal.genome.distanceTo(other.genome) < INCOMPAT_HARD_CUTOFF;
+    // Mendelian sexual reproduction — require opposite sex partner.
+    const oppositeSex = (other) => other.sex !== animal.sex;
 
     const cells = this._getNearbyAnimals(animal, 60);
     let best = null, bestDist = Infinity;
     for (const other of cells) {
       if (other === animal || other.isDead) continue;
       if (!sameLineage(other)) continue;
+      if (!oppositeSex(other)) continue;
       if (other.reproductionCooldown > 0) continue;
       if (other.fsm.current === 'MATING') continue;
       if (!compatible(other)) continue;
@@ -449,6 +452,7 @@ export class World {
     // Wider search
     for (const other of this.animals) {
       if (other === animal || other.isDead || !sameLineage(other)) continue;
+      if (!oppositeSex(other)) continue;
       if (other.reproductionCooldown > 0) continue;
       if (!compatible(other)) continue;
       const dist = animal.surfaceNormal.distanceTo(other.surfaceNormal);

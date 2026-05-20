@@ -9,9 +9,17 @@ export const GENE_DEFS = GENES;
  * Generic genome engine that reads its schema from GeneDefs.
  * Adding a new gene = editing GeneDefs.js only — Genome handles everything else automatically.
  */
+// Sex enum — Mendelian binary. 0=female (homogametic XX), 1=male (heterogametic XY).
+// Inherited via the same 50/50 mechanism the actual XY chromosome system produces:
+// the father's sperm carries X or Y with equal probability, mother always X.
+export const SEX_F = 0;
+export const SEX_M = 1;
+
 export class Genome {
-  constructor(genes) {
+  constructor(genes, sex = null) {
     this.genes = genes ?? Genome._randomGenes();
+    // 50/50 random if not provided — emulates the XY founder-population distribution.
+    this.sex = (sex === SEX_F || sex === SEX_M) ? sex : (Math.random() < 0.5 ? SEX_F : SEX_M);
   }
 
   static _randomGenes(speciesConfig = null) {
@@ -89,7 +97,11 @@ export class Genome {
       }
       child[k] = Math.max(def.min, Math.min(def.max, value));
     }
-    return new Genome(child);
+    // Sex inheritance: in the XY system, father's sperm carries X (→ daughter)
+    // or Y (→ son) with 50/50 probability. Same distribution as a coin flip,
+    // so we just randomise it directly.
+    const childSex = Math.random() < 0.5 ? SEX_F : SEX_M;
+    return new Genome(child, childSex);
   }
 
   /** Compute Euclidean distance in normalized gene-space (used for speciation later). */

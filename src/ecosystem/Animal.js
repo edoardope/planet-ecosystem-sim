@@ -72,6 +72,9 @@ export class Animal {
     this.fearMult       = this.genome.genes.fearRadius;
     this.perceptionMult = this.genome.genes.perception;
 
+    // Sex (Mendelian XY-equivalent) — 0=female, 1=male. Inherited via Genome.
+    this.sex = this.genome.sex ?? (Math.random() < 0.5 ? 0 : 1);
+
     this.generation = 0;
     this.offspringCount = 0;
     this.parentIds = [];
