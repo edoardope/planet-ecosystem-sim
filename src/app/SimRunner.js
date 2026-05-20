@@ -82,7 +82,7 @@ export class SimRunner {
     // --- Renderers ---
     const plantRenderer   = new PlantRenderer(this.scene, cells);
     const frozenRenderer  = new FrozenRenderer(this.scene);
-    const carcassRenderer = new CarcassRenderer(this.scene);
+    const carcassRenderer = new CarcassRenderer(this.scene, cells);
     const animalRenderer  = new AnimalRenderer(this.scene, creatureConfigs);
     const hpBarRenderer   = new HpBarRenderer(this.scene);
     const cameraController = new CameraController(this.camera, this.controls, this.canvas);
@@ -318,7 +318,8 @@ export class SimRunner {
       const sel = detailPanel.animal;
       if (sel && !sel.isDead) {
         selRing.visible = true;
-        const surfaceOffset = PLANET_RADIUS + 0.5;
+        const cellRadius = world.cells[sel.cellIdx]?.visualHeight ?? PLANET_RADIUS;
+        const surfaceOffset = cellRadius + 0.5;
         const selNormal = sel.getInterpNormal ? sel.getInterpNormal(alpha) : sel.surfaceNormal;
         selRing.position.copy(selNormal).multiplyScalar(surfaceOffset);
         selRing.lookAt(0, 0, 0);

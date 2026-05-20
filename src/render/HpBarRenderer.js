@@ -63,7 +63,10 @@ export class HpBarRenderer {
       const renderNormal = a.getInterpNormal ? a.getInterpNormal(alpha) : a.surfaceNormal;
       const sizeGene = a.genome?.genes.size ?? 1;
       const altitude = a.flightAltitude ?? a.config.flightAltitude ?? 0;
-      const offset = PLANET_RADIUS + animalSize * sizeGene + altitude + ABOVE_OFFSET;
+      // Use per-cell visual height so HP bar sits above the actual rendered animal
+      // (which itself sits on the elevated terrain), not at the flat sphere radius.
+      const cellRadius = a._world?.cells?.[a.cellIdx]?.visualHeight ?? PLANET_RADIUS;
+      const offset = cellRadius + animalSize * sizeGene + altitude + ABOVE_OFFSET;
 
       // Anchor above the animal (interpolated for smooth movement)
       this._anchor.copy(renderNormal).multiplyScalar(offset);

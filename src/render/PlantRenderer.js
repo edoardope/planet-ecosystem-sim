@@ -86,7 +86,7 @@ export class PlantRenderer {
     for (const cell of this.waterCells) {
       const g = cell.grassAmount;
       if (g < ALGAE_THRESHOLD) continue;
-      this._dummy.position.copy(cell.normal).multiplyScalar(PLANET_RADIUS + 0.3);
+      this._dummy.position.copy(cell.normal).multiplyScalar((cell.visualHeight ?? PLANET_RADIUS) + 0.3);
       this._dummy.scale.setScalar(0.4 + g * 0.7);
       this._dummy.rotation.set(0, 0, 0);
       this._dummy.quaternion.identity();

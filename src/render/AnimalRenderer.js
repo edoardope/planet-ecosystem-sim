@@ -127,7 +127,11 @@ export class AnimalRenderer {
 
       const sizeGene = animal.genome?.genes.size ?? 1;
       const altitude = animal.flightAltitude ?? animal.config.flightAltitude ?? 0;
-      const surfaceOffset = PLANET_RADIUS + ANIMAL_SIZE * sizeGene + altitude;
+      // Use the cell's visual height (cosmetic 3D relief) so land animals sit
+      // on mountains and don't clip through the terrain. Falls back to PLANET_RADIUS
+      // for animals that haven't yet been placed in a cell.
+      const cellRadius = animal._world?.cells?.[animal.cellIdx]?.visualHeight ?? PLANET_RADIUS;
+      const surfaceOffset = cellRadius + ANIMAL_SIZE * sizeGene + altitude;
       const renderNormal = animal.getInterpNormal ? animal.getInterpNormal(alpha) : animal.surfaceNormal;
       this._dummy.position.copy(renderNormal).multiplyScalar(surfaceOffset);
       this._dummy.scale.setScalar(sizeGene);
@@ -151,7 +155,7 @@ export class AnimalRenderer {
 
       // Sprite indicator (only if camera available)
       if (camera) {
-        const off = PLANET_RADIUS + ANIMAL_SIZE * sizeGene + altitude + 3.2 + bob * 0.5;
+        const off = cellRadius + ANIMAL_SIZE * sizeGene + altitude + 3.2 + bob * 0.5;
         this._spritePos.copy(renderNormal).multiplyScalar(off);
         const state = animal.fsm?.current;
         let pool = null;

@@ -67,6 +67,10 @@ export class Animal {
     this.maxAge         = p.maxAge;
     this.repAge         = p.repAge;
     this.repCooldown    = p.repCooldown;
+    // Hot-path multipliers — formerly method calls, now direct property reads.
+    // FSM transitions in WANDERING/HUNTING/HUNGRY/etc. read these once per tick.
+    this.fearMult       = this.genome.genes.fearRadius;
+    this.perceptionMult = this.genome.genes.perception;
 
     this.generation = 0;
     this.offspringCount = 0;
@@ -176,7 +180,9 @@ export class Animal {
     this._socialTimer -= dt;
     if (this._socialTimer <= 0) {
       this._updateSocialSteering();
-      this._socialTimer = 1.2 + Math.random() * 0.6;
+      // Throttled 1.2-1.8s → 2.5-3.5s — social/kin awareness is slow biology,
+      // halving its frequency saves a per-animal nearby-animals scan on the hot path.
+      this._socialTimer = 2.5 + Math.random() * 1.0;
     }
 
     // Intra-species attack reaction — throttled (combat ticks fast enough at ~0.5s response)
@@ -747,18 +753,18 @@ export class Animal {
           }
         },
         transitions: [
-          { condition: (a, w) => _shouldFlee(a, w, 22 * a.effFearMult()), target: S.FLEEING },
+          { condition: (a, w) => _shouldFlee(a, w, 22 * a.fearMult), target: S.FLEEING },
           // Wandering encounter with another predator → fight (25% rolled in action)
           { condition: a => a._pendingCombat, target: S.ATTACKING, onTrigger: (a) => { a.target = a._pendingCombat; a._pendingCombat = null; } },
           // Critical needs — order chosen by needPriority gene (water-first vs food-first)
           { condition: (a, w) => _primaryUrgentNeed(a) === 'water' && a.hydration < 18, target: S.THIRSTY },
-          { condition: (a, w) => _primaryUrgentNeed(a) === 'food'  && a.hunger > 75 && canHunt && w.hasPreyNearby(a, 80 * a.effPerceptionMult()), target: S.HUNTING },
+          { condition: (a, w) => _primaryUrgentNeed(a) === 'food'  && a.hunger > 75 && canHunt && w.hasPreyNearby(a, 80 * a.perceptionMult), target: S.HUNTING },
           { condition: (a)    => _primaryUrgentNeed(a) === 'food'  && a.hunger > 75, target: canGraze ? S.HUNGRY : S.HUNTING },
           // Fallback for whichever critical need wasn't primary
-          { condition: (a, w) => a.hunger > 75 && canHunt && w.hasPreyNearby(a, 80 * a.effPerceptionMult()), target: S.HUNTING },
+          { condition: (a, w) => a.hunger > 75 && canHunt && w.hasPreyNearby(a, 80 * a.perceptionMult), target: S.HUNTING },
           { condition: a => a.hunger > 75, target: canGraze ? S.HUNGRY : S.HUNTING },
           // Diet-driven choice for omnivores at moderate hunger — meatAffinity vs plantAffinity decide
-          { condition: (a, w) => a.hunger > 45 && a.derivedDiet === 'OMNIVORE' && Math.random() < a.genome.genes.meatAffinity * 0.5 && w.hasPreyNearby(a, 90 * a.effPerceptionMult()), target: S.HUNTING },
+          { condition: (a, w) => a.hunger > 45 && a.derivedDiet === 'OMNIVORE' && Math.random() < a.genome.genes.meatAffinity * 0.5 && w.hasPreyNearby(a, 90 * a.perceptionMult), target: S.HUNTING },
           { condition: (a) => a.hunger > 45 && a.derivedDiet === 'OMNIVORE' && Math.random() < a.genome.genes.plantAffinity * 0.5, target: S.HUNGRY },
           { condition: a => a.hydration < 18, target: S.THIRSTY },
           // Critical exhaustion: must sleep
@@ -766,9 +772,9 @@ export class Animal {
           // Night sleep: only if reasonably fed (gene-driven threshold)
           { condition: (a, w) => w.isNight(a.surfaceNormal) && a.hunger < a.genome.genes.sleepThreshold && a.hydration > 28, target: S.SLEEPING },
           // Opportunistic hunting: carnivores/omnivores hunt when prey is near, even at moderate hunger
-          { condition: (a, w) => a.hunger > 30 && canHunt && w.hasPreyNearby(a, 90 * a.effPerceptionMult()), target: S.HUNTING },
+          { condition: (a, w) => a.hunger > 30 && canHunt && w.hasPreyNearby(a, 90 * a.perceptionMult), target: S.HUNTING },
           // Gene-driven foraging threshold
-          { condition: (a, w) => a.hunger > a.genome.genes.hungerEatThreshold - 5 && canHunt && w.hasPreyNearby(a, 130 * a.effPerceptionMult()), target: S.HUNTING },
+          { condition: (a, w) => a.hunger > a.genome.genes.hungerEatThreshold - 5 && canHunt && w.hasPreyNearby(a, 130 * a.perceptionMult), target: S.HUNTING },
           { condition: a => a.hunger > a.genome.genes.hungerEatThreshold, target: canGraze ? S.HUNGRY : S.HUNTING },
           { condition: a => a.hydration < 35, target: S.THIRSTY },
           // Reproduction: comfort path (normal thresholds) OR stressed path (stricter physical reserves)
@@ -1211,7 +1217,7 @@ export class Animal {
           drainPassive(a, dt);
         },
         transitions: [
-          { condition: (a, w) => _shouldFlee(a, w, 22 * a.effFearMult()), target: S.FLEEING },
+          { condition: (a, w) => _shouldFlee(a, w, 22 * a.fearMult), target: S.FLEEING },
           { condition: a => a.hunger > 60, target: canHunt ? S.HUNTING : (canGraze ? S.HUNGRY : S.WANDERING) },
           { condition: a => a.hydration < 30, target: S.THIRSTY },
           { condition: a => a.isInComfortZone(), target: S.WANDERING },

@@ -5,7 +5,14 @@ const MAX_CARCASSES = 400;
 const CARCASS_SIZE = 1.5;
 
 export class CarcassRenderer {
-  constructor(scene) {
+  /**
+   * @param {THREE.Scene} scene
+   * @param {Array} cells   world cells, needed to look up per-cell visualHeight
+   *                        so carcasses sit on the visible terrain instead of
+   *                        floating above mountains or sinking into them.
+   */
+  constructor(scene, cells = null) {
+    this.cells = cells;
     const geo = new THREE.SphereGeometry(CARCASS_SIZE, 6, 5);
     const mat = new THREE.MeshLambertMaterial({ color: 0x5a2c1e });   // dark blood-brown
     this.mesh = new THREE.InstancedMesh(geo, mat, MAX_CARCASSES);
@@ -21,7 +28,8 @@ export class CarcassRenderer {
       const c = carcasses[i];
       // Shrink as it gets eaten
       const scale = 0.5 + 0.7 * (c.remainingFood / c.maxFood);
-      this._dummy.position.copy(c.surfaceNormal).multiplyScalar(PLANET_RADIUS + CARCASS_SIZE * scale * 0.5);
+      const cellRadius = this.cells?.[c.cellIdx]?.visualHeight ?? PLANET_RADIUS;
+      this._dummy.position.copy(c.surfaceNormal).multiplyScalar(cellRadius + CARCASS_SIZE * scale * 0.5);
       this._dummy.scale.setScalar(scale);
       this._dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this._dummy.matrix);

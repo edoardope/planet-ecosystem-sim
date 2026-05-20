@@ -153,15 +153,17 @@ export class World {
       if (this.carcasses[i].isExpired) this.carcasses.splice(i, 1);
     }
 
-    // Update animals — staggered: each animal ticks every 3rd global tick (with 3× dt).
-    // Cuts FSM cost to 1/3 while keeping correct simulation rates (drain rates use dt).
+    // Update animals — staggered: each animal ticks every Nth global tick (with N× dt).
+    // Cuts FSM cost to 1/N while keeping correct simulation rates (drain rates use dt).
     // Visuals stay smooth because the render loop already interpolates between sim ticks.
-    const tickPhase = this._tickCount % 3;
-    const animalDt  = dt * 3;
+    // Bumped 3 → 4 for ~25% lower FSM cost; animal still updates every 400ms sim.
+    const STAGGER = 4;
+    const tickPhase = this._tickCount % STAGGER;
+    const animalDt  = dt * STAGGER;
     // currentRealMs is set by SimRunner before world.tick to mark when the tick happens
     const realNow = this.currentRealMs ?? performance.now();
     for (const animal of this.animals) {
-      if ((animal.id % 3) !== tickPhase) continue;
+      if ((animal.id % STAGGER) !== tickPhase) continue;
       // Snapshot previous position BEFORE motion changes — and only for animals
       // that actually tick this round. Together with per-animal _lastTickRealMs
       // this lets the renderer interpolate smoothly over the full 300ms stagger
@@ -312,8 +314,8 @@ export class World {
   // Called by isPredatorNearby() and _shouldFlee() at multiple ranges per tick;
   // a single scan answers all range queries via comparison.
   nearestPredatorArc(animal) {
-    // Cache 4 ticks — must exceed stagger period (3) so consecutive animal ticks reuse it.
-    if (this._tickCount - (animal._predTick ?? -99) < 4) return animal._predArc;
+    // Cache 5 ticks — must exceed stagger period (4) so consecutive animal ticks reuse it.
+    if (this._tickCount - (animal._predTick ?? -99) < 5) return animal._predArc;
     const SCAN = 40;   // widest plausible flee range (22 * max fearRadius gene ≈ 36) + margin
     const cellArcLen = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE);
     const radiusCells = Math.ceil(SCAN / cellArcLen) + 1;
@@ -613,19 +615,40 @@ export class World {
     return false;
   }
 
-  hasPreyNearby(animal, radiusUnits = 80) {
-    if (!animal.canHunt) return false;
+  /**
+   * Cached scan: each animal stores its nearest reachable prey's arc distance
+   * for 4 ticks (matches the predator-side stagger). hasPreyNearby() then
+   * becomes a single number comparison against the radius, regardless of how
+   * many FSM transitions ask for it with different radii. This was the single
+   * biggest hot-path saving in the tick loop: WANDERING evaluates 5-6 different
+   * prey-radius transitions per animal-tick, each previously triggering a full
+   * cell-ring + canHuntPrey scan.
+   */
+  nearestPreyArc(animal) {
+    if (!animal.canHunt) return Infinity;
+    if (this._tickCount - (animal._preyTick ?? -99) < 5) return animal._preyArc;
+    const SCAN = 140;   // widest prey-radius transition (130 × max perception ≈ 165) + margin
     const cellArcLen = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE);
-    const radiusCells = Math.ceil(radiusUnits / cellArcLen) + 1;
+    const radiusCells = Math.ceil(SCAN / cellArcLen) + 1;
     const indices = getNearbyCellIndices(animal.cellIdx, radiusCells);
+    let bestDot = -1;
     for (const idx of indices) {
       if (idx < 0 || idx >= this.cells.length) continue;
       for (const other of this.cells[idx].animals) {
+        if (other === animal || other.isDead) continue;
         if (!this.canHuntPrey(animal, other)) continue;
-        if (this.isNear(animal, other.surfaceNormal, radiusUnits)) return true;
+        const d = animal.surfaceNormal.dot(other.surfaceNormal);
+        if (d > bestDot) bestDot = d;
       }
     }
-    return false;
+    const arc = bestDot < 0 ? Infinity : Math.acos(Math.min(1, bestDot)) * PLANET_RADIUS;
+    animal._preyTick = this._tickCount;
+    animal._preyArc  = arc;
+    return arc;
+  }
+
+  hasPreyNearby(animal, radiusUnits = 80) {
+    return this.nearestPreyArc(animal) <= radiusUnits;
   }
 
   getFleeDirection(animal) {
