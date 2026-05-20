@@ -5,7 +5,7 @@ export const BEAR_CONFIG = {
   name:             'Bear',
   icon:             '🐻',
   color:            0x5c3d1e,
-  initialCount:     110,
+  initialCount:     200,
   preferredBiomes:  [BIOME.BEACH, BIOME.PLAINS, BIOME.FOREST, BIOME.HILLS, BIOME.MOUNTAINS, BIOME.SHALLOW_OCEAN],
   geneInit: {
     speed:            [4.8, 6.6],
@@ -35,10 +35,10 @@ export const BEAR_CONFIG = {
     needPriority:         [0.40, 0.50],
     desperationThreshold: [55, 75],
     sociality:            [0.05, 0.25],
-    crowdTolerance:       [1, 3],
+    crowdTolerance:       [3, 6],            // relaxed 1-3 → 3-6: was suppressing fertility too aggressively
     overpopResponse:      [0.30, 0.55],
     adaptivity:           [0.35, 0.55],
-    fertilitySuppression: [0.50, 0.75],     // strong K-strategist
+    fertilitySuppression: [0.30, 0.50],     // softened from 0.50-0.75 — Bear had 0.10 birth/death ratio
     preySpecialization:   [0.05, 0.25],     // true generalist omnivore
     idealPreyRatio:       [0.30, 0.80],
   },

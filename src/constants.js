@@ -1,5 +1,5 @@
 export const GRID_SIZE = 256;
-export const PLANET_RADIUS = 500;
+export const PLANET_RADIUS = 625;
 export const CELL_ARC_LENGTH = (2 * Math.PI * PLANET_RADIUS) / (4 * GRID_SIZE);
 
 export const BIOME = {
@@ -46,8 +46,8 @@ export const BIOME_TEMP = {
   [BIOME.PEAKS]:         0.08,   // frozen
 };
 
-export const DAY_NIGHT_TEMP_RANGE = 0.18;   // day adds +0.18, night −0.18
-export const POLAR_TEMP_RANGE     = 0.30;   // poles cooler than equator by up to this much
+export const DAY_NIGHT_TEMP_RANGE = 0.12;   // day adds +0.12, night −0.12 (was 0.18 — equatorial oceans froze)
+export const POLAR_TEMP_RANGE     = 0.32;   // poles cooler than equator by up to this much
 export const FREEZE_POINT         = 0.20;   // below this: snow on land, ice on water
 
 /**

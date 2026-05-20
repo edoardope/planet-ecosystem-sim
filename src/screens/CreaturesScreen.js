@@ -33,6 +33,7 @@ export class CreaturesScreen {
               <button class="filter-btn" data-f="base">Base</button>
               <button class="filter-btn" data-f="custom">Custom</button>
             </div>
+            <button class="screen-action" id="cs-reset" title="Re-pull base species from compiled .js configs (skips user-modified records)">↻ Reset base</button>
             <button class="screen-action primary" id="cs-new">+ New creature</button>
           </div>
           <div class="screen-body" id="cs-list"></div>
@@ -43,6 +44,7 @@ export class CreaturesScreen {
     this.el = el;
     el.querySelector('#cs-back').addEventListener('click', () => this.onBack?.());
     el.querySelector('#cs-new').addEventListener('click', () => this._openEditor(null));
+    el.querySelector('#cs-reset').addEventListener('click', () => this._resetBaseDefaults());
     el.querySelectorAll('.filter-btn').forEach(b => {
       b.addEventListener('click', () => {
         this.filter = b.dataset.f;
@@ -114,6 +116,24 @@ export class CreaturesScreen {
     const r = CreatureLibrary.get(id);
     if (!confirm(`Delete creature "${r?.name}"?`)) return;
     CreatureLibrary.delete(id);
+    this.refresh();
+  }
+
+  /**
+   * Force every base species record back to the current .js config values.
+   * Strips the userModified flag so subsequent boots auto-resync too.
+   * Custom (non-base) creatures are not touched.
+   */
+  _resetBaseDefaults() {
+    const baseRecords = CreatureLibrary.list().filter(r => r.isBase);
+    const modifiedNames = baseRecords.filter(r => r.userModified).map(r => r.name);
+    let msg = `Reset all base species to compiled defaults (${baseRecords.length} species)?`;
+    if (modifiedNames.length > 0) {
+      msg += `\n\nThis will overwrite your edits to: ${modifiedNames.join(', ')}.`;
+    }
+    msg += '\n\nCustom creatures are not affected.';
+    if (!confirm(msg)) return;
+    CreatureLibrary.restoreBaseDefaults();
     this.refresh();
   }
 

@@ -5,7 +5,7 @@ export const DEER_CONFIG = {
   name:             'Deer',
   icon:             '🦌',
   color:            0x8b5e3c,
-  initialCount:     220,
+  initialCount:     350,
   preferredBiomes:  [BIOME.BEACH, BIOME.PLAINS, BIOME.FOREST, BIOME.HILLS],
   geneInit: {
     speed:            [5.0, 7.0],

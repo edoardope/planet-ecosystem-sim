@@ -5,7 +5,7 @@ export const DOLPHIN_CONFIG = {
   name:             'Dolphin',
   icon:             '🐬',
   color:            0x6090b8,
-  initialCount:     130,
+  initialCount:     220,
   preferredBiomes:  [BIOME.SHALLOW_OCEAN, BIOME.DEEP_OCEAN],
   geneInit: {
     speed:            [5.5, 7.5],

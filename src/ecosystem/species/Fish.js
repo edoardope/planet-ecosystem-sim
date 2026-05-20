@@ -5,7 +5,7 @@ export const FISH_CONFIG = {
   name:             'Fish',
   icon:             '🐟',
   color:            0x1a8fbf,
-  initialCount:     600,
+  initialCount:     1800,
   preferredBiomes:  [BIOME.DEEP_OCEAN, BIOME.SHALLOW_OCEAN],
   geneInit: {
     speed:            [4.5, 7.6],

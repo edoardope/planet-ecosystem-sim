@@ -245,7 +245,7 @@ export class Animal {
 
     // Climate stress: slow HP loss when outside comfort zone AND not in crisis
     if (!this.isInComfortZone() && this.hunger < 70 && this.hydration > 25) {
-      this.hp = Math.max(0, this.hp - 0.35 * dt);
+      this.hp = Math.max(0, this.hp - 0.15 * dt);
     }
 
     // Track HP-threshold crossing for once-per-event flee decision (75% chance)
@@ -279,7 +279,10 @@ export class Animal {
 
   // Gene-derived biome accessibility. Flying lets you cross anything.
   // Otherwise: walking gates land biomes, swimming gates water biomes.
-  // Intersected with species preferredBiomes so habitat preference is preserved.
+  // NOTE: `preferredBiomes` is now used only as the SPAWN bias (in
+  // World._randomPreferredNormal). At runtime, locomotion genes are the
+  // sole gate — so a Wolf that mutates swimmingAbility above the threshold
+  // can genuinely cross into the ocean, found an aquatic lineage, etc.
   // Returns true if the current climate is within the animal's comfort range
   isInComfortZone() {
     if (!this._world) return true;
@@ -319,7 +322,7 @@ export class Animal {
     }
     if (isWater && g.swimmingAbility < 0.40) return false;
     if (isLand  && g.walkingAbility  < 0.40) return false;
-    return this.config.preferredBiomes.includes(biome);
+    return true;     // locomotion-gated only; preferredBiomes is spawn-time
   }
 
   _isValidNormal(normal) {
@@ -768,8 +771,17 @@ export class Animal {
           { condition: (a, w) => a.hunger > a.genome.genes.hungerEatThreshold - 5 && canHunt && w.hasPreyNearby(a, 130 * a.effPerceptionMult()), target: S.HUNTING },
           { condition: a => a.hunger > a.genome.genes.hungerEatThreshold, target: canGraze ? S.HUNGRY : S.HUNTING },
           { condition: a => a.hydration < 35, target: S.THIRSTY },
-          // Reproduction: strict thresholds (climate comfort + fed + hydrated + energetic + mature)
-          { condition: (a, w) => a.reproductionCooldown <= 0 && a.hunger < 40 && a.hydration > 60 && a.energy > 60 && a.age > a.repAge && a.isInComfortZone(), target: S.SEEKING_MATE },
+          // Reproduction: comfort path (normal thresholds) OR stressed path (stricter physical reserves)
+          // Thresholds relaxed 2026-05: previous values (hunger<40, hydration>60, energy>60)
+          // made predators almost unable to breed (Bear at 0.10 births/death). Relaxed to
+          // hunger<55 / hydration>50 / energy>50 — still requires reasonable shape but
+          // accessible to species with hard-to-find food.
+          { condition: (a, w) => a.reproductionCooldown <= 0 && a.age > a.repAge && (
+              // In comfort: standard thresholds
+              (a.isInComfortZone() && a.hunger < 55 && a.hydration > 50 && a.energy > 50) ||
+              // Out of comfort: stress-breeding allowed but needs extra physical reserves
+              (!a.isInComfortZone() && a.hunger < 35 && a.hydration > 70 && a.energy > 65)
+          ), target: S.SEEKING_MATE },
           // If uncomfortable in this climate and not in crisis, actively migrate toward a better one
           { condition: (a) => a.hunger < 60 && a.hydration > 30 && !a.isInComfortZone(), target: S.SEEKING_CLIMATE },
         ],
@@ -813,8 +825,8 @@ export class Animal {
           a.hydration -= a.genome.genes.hydrationDrain * 0.4 * dt;
           a.energy    -= a.genome.genes.energyDrain    * 0.2 * dt;
           if (a.target?.grassAmount !== undefined) {
-            // Area grazing: aggressive depletion of target + adjacent cells
-            w.consumeGrass(a.target, a.genome.genes.eatRate * dt * 0.30);
+            // Area grazing: aggressive depletion of target + adjacent cells (tracks consumer for food-web)
+            w.consumeGrass(a.target, a.genome.genes.eatRate * dt * 0.30, a);
           }
         },
         onExit: (a, w) => {
@@ -976,6 +988,9 @@ export class Animal {
       [S.MATING]: {
         onEnter: (a) => {
           a.mateTimer = 3 + Math.random() * 2;
+          // Snapshot whether breeding happens under climatic stress — used at conception
+          // to debuff offspring + lengthen the cooldown.
+          a._stressBred = !a.isInComfortZone();
           // Force partner into MATING too if available. Only initiator (whose target was set first) spawns.
           if (a.target && a.target.fsm && a.target.fsm.current !== 'MATING') {
             a._matingInitiator = true;
@@ -984,25 +999,33 @@ export class Animal {
             a.target.fsm.elapsed = 0;
             a.target.mateTimer = a.mateTimer;
             a.target.target = a;
+            a.target._stressBred = a._stressBred || !a.target.isInComfortZone();
           } else if (a._matingInitiator === undefined) {
             a._matingInitiator = true; // solo mating fallback (no partner found)
           }
         },
         action: (a, w, dt) => {
           a.mateTimer -= dt;
-          a.hunger    += a.genome.genes.hungerGain * 1.5 * dt;
-          a.energy    -= a.genome.genes.energyDrain * 1.5 * dt;
+          // Stress breeding burns more resources during the act itself
+          // (softened 2026-05: 1.6 → 1.3 multiplier — was making negative-growth species worse)
+          const stressMult = a._stressBred ? 1.3 : 1.0;
+          a.hunger    += a.genome.genes.hungerGain * 1.5 * stressMult * dt;
+          a.energy    -= a.genome.genes.energyDrain * 1.5 * stressMult * dt;
         },
         onExit: (a, w) => {
           if (a._matingInitiator) {
-            // Fertility gene gates conception success
-            const fert = (a.genome.genes.fertility + (a.target?.genome?.genes.fertility ?? 1)) * 0.5;
+            // Fertility gene gates conception success — stress reduces it (softened 0.5 → 0.7)
+            let fert = (a.genome.genes.fertility + (a.target?.genome?.genes.fertility ?? 1)) * 0.5;
+            if (a._stressBred) fert *= 0.7;
             if (Math.random() < fert) {
-              w.spawnOffspring(a, a.target);
+              w.spawnOffspring(a, a.target, { stressed: a._stressBred });
             }
           }
-          a.reproductionCooldown = a.repCooldown;
+          // Stress breeding: longer cooldown (softened 1.6× → 1.3×)
+          const cdMult = a._stressBred ? 1.3 : 1.0;
+          a.reproductionCooldown = a.repCooldown * cdMult;
           a._matingInitiator = undefined;
+          a._stressBred = false;
         },
         transitions: [
           { condition: a => a.mateTimer <= 0, target: S.WANDERING },
@@ -1146,13 +1169,15 @@ export class Animal {
             a.moveToward(a.target.surfaceNormal, dt, 1.0);
             return;
           }
-          // Consume food
-          const rate = ((a.genome.genes.eatRate || 0) || 25) * dt * 1.2;
-          const taken = Math.min(rate, a.target.remainingFood);
-          a.target.remainingFood -= taken;
-          a.hunger = Math.max(0, a.hunger - taken * 0.9 * a.genome.genes.digestiveEfficiency);
-          // Small HP regen while feeding
-          a.hp = Math.min(a.maxHp, a.hp + dt * 1.5);
+          // Consume food via World helper (tracks consumer/preySpecies for food-web telemetry)
+          const rate  = ((a.genome.genes.eatRate || 0) || 25) * dt * 1.2;
+          const taken = w.consumeCarcass(a, a.target, rate);
+          // Boosted carcass nutrition (0.9 → 1.3) — helps scavengers (Bear/Wolf/Eagle/Primordial)
+          // survive lean periods when fresh prey is scarce, breaking the trophic-cascade
+          // collapse observed in the 1974s run where every carnivore went extinct by 1839s.
+          a.hunger = Math.max(0, a.hunger - taken * 1.3 * a.genome.genes.digestiveEfficiency);
+          // Stronger HP regen while feeding (1.5 → 2.5/s) — wounded predators recover faster
+          a.hp = Math.min(a.maxHp, a.hp + dt * 2.5);
         },
         transitions: [
           // Wounded retreat — desperate (hunger>70%) keeps eating despite damage

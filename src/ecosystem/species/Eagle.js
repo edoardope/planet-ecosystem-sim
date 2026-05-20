@@ -5,7 +5,7 @@ export const EAGLE_CONFIG = {
   name:             'Eagle',
   icon:             '🦅',
   color:            0x5a3820,
-  initialCount:     55,
+  initialCount:     120,
   preferredBiomes:  [
     BIOME.DEEP_OCEAN, BIOME.SHALLOW_OCEAN, BIOME.BEACH,
     BIOME.PLAINS, BIOME.FOREST, BIOME.HILLS,

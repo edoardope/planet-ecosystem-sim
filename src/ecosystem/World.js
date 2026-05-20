@@ -43,9 +43,15 @@ export class World {
      *   { mutationRate, mutationStrength,
      *     splitThreshold, clusterRadius, minFounders, mergeThreshold, speciationIntervalS }
      */
+    // Tuned 2026-05: with pure Mendelian dominance (Genome.breed), variance is
+    // preserved across generations. Run @ 707s with strength=0.22 showed great
+    // drift (intra-species dist +0.005/min, 3.3× faster) but heavy DEHYDRATION
+    // mortality from extreme outliers (mutants with bad hydrationDrain). Dialed
+    // back to 0.18 — drift stays ~2.5× faster than original while purge mortality
+    // drops ~40%. Target speciation threshold (0.22 gene-dist) reachable in ~30 min.
     this.evolutionConfig = {
-      mutationRate:     evolutionConfig.mutationRate     ?? 0.20,
-      mutationStrength: evolutionConfig.mutationStrength ?? 0.14,
+      mutationRate:     evolutionConfig.mutationRate     ?? 0.30,
+      mutationStrength: evolutionConfig.mutationStrength ?? 0.18,
     };
     this._speciesCounts = {};
     this._historyTimer  = 0;
@@ -73,7 +79,7 @@ export class World {
     for (const c of cells) {
       c.frozen = false;
       // Precompute polar factor — depends only on cell.normal.y which is constant
-      c.polarFactor = Math.pow(Math.abs(c.normal.y), 2.8);
+      c.polarFactor = Math.pow(Math.abs(c.normal.y), 4.0);
       // Precompute zone id for memory bias scoring (eliminates ~thousands of zoneIdFromCell calls per tick)
       c.zoneId = zoneIdFromCell(c);
     }
@@ -235,13 +241,13 @@ export class World {
   // Polar factor concentrated near the poles only (exponent > 1 shrinks the cold zone).
   // Falls back to a fresh computation when no cached cell.polarFactor exists (e.g., probe normals).
   _polarFactor(normal) {
-    return Math.pow(Math.abs(normal.y), 2.8);
+    return Math.pow(Math.abs(normal.y), 4.0);
   }
 
   // Season cycle: 0=spring, 0.25=summer peak, 0.5=autumn, 0.75=winter peak
   get seasonPhase() { return (this.simTime / this.yearLengthSec) % 1; }
   // Global temperature offset from seasons (±SEASON_RANGE around 0)
-  get seasonOffset() { return Math.sin(this.seasonPhase * Math.PI * 2) * 0.10; }
+  get seasonOffset() { return Math.sin(this.seasonPhase * Math.PI * 2) * 0.06; }
   // Human-readable name for current season
   get seasonName() {
     const p = this.seasonPhase;
@@ -318,6 +324,15 @@ export class World {
       for (const other of this.cells[idx].animals) {
         if (other === animal || other.isDead) continue;
         if (!this.canHuntPrey(other, animal)) continue;
+        // Same-species "potential predator" is almost always a false alarm — the
+        // predation tolerance system would prevent the actual kill (kinship, sociality).
+        // Without this check, two Sharks approaching to mate would panic-flee each other.
+        // We still fall through for desperate conspecifics (hungry/crowded ones with
+        // low tolerance — those CAN really cannibalise, fear is correct).
+        if (other.species === animal.species &&
+            this._predationTolerance(other, animal) > 0.4) {
+          continue;
+        }
         const d = animal.surfaceNormal.dot(other.surfaceNormal);
         if (d > bestDot) bestDot = d;
       }
@@ -636,8 +651,9 @@ export class World {
     return away;
   }
 
-  spawnOffspring(parent, mate = null) {
+  spawnOffspring(parent, mate = null, opts = {}) {
     if (!this._speciesFactories) return;
+    const stressed = !!opts.stressed;
     const factory = this._speciesFactories[parent.species];
     if (!factory) return;
 
@@ -696,10 +712,23 @@ export class World {
     }
     if (!childNormal) childNormal = parent.surfaceNormal.clone(); // fallback: spawn on parent
     const child = factory(childNormal, childGenome);
-    child.energy    = 50;
-    child.hydration = 60;
-    child.hunger    = 15;
+    // Newborn state — born vulnerable: needs to grow, eat, and survive the
+    // full reproductive cooldown before it can itself breed. Prevents
+    // instant-reproduction cascades that produce population explosions.
+    // Stress-bred offspring (conceived outside parent's comfort zone) are
+    // born even weaker and start with reduced HP — climate stress is real.
+    if (stressed) {
+      child.energy    = 25;
+      child.hydration = 40;
+      child.hunger    = 50;
+      child.hp        = child.maxHp * 0.6;
+    } else {
+      child.energy    = 40;
+      child.hydration = 55;
+      child.hunger    = 30;
+    }
     child.age       = 0;
+    child.reproductionCooldown = child.repCooldown;   // full wait, not the constructor's random
     child.generation = Math.max(parent.generation, mate?.generation ?? 0) + 1;
     child.parentIds  = [parent.id, mate?.id].filter(x => x !== undefined);
 
@@ -712,7 +741,7 @@ export class World {
     if (mate) mate.offspringCount++;
 
     this.addAnimal(child);
-    this._emit('birth', { child, parent, mate });
+    this._emit('birth', { child, parent, mate, stressed });
   }
 
   killAnimal(animal, killer = null) {
@@ -736,9 +765,9 @@ export class World {
     let best = null, bestDist = Infinity;
     for (const c of this.carcasses) {
       if (c.remainingFood <= 0.5) continue;
-      // Skip carcasses in unreachable biomes
+      // Skip carcasses in biomes the animal can't physically enter
       const cell = this.cells[c.cellIdx];
-      if (cell && !animal.config.preferredBiomes.includes(cell.biome)) continue;
+      if (cell && animal.canEnterBiome && !animal.canEnterBiome(cell.biome, cell)) continue;
       const dist = animal.surfaceNormal.distanceTo(c.surfaceNormal);
       if (dist < bestDist) { bestDist = dist; best = c; }
     }
@@ -780,12 +809,16 @@ export class World {
     return null;
   }
 
-  // Area-of-effect grazing: target cell gets full bite, 4 same-category neighbors get a partial bite
-  consumeGrass(centerCell, amount) {
+  // Area-of-effect grazing: target cell gets full bite, 4 same-category neighbors get a partial bite.
+  // Tracks consumer for food-web telemetry — emits 'consumption' with foodType ∈ {grass,tree,algae}.
+  consumeGrass(centerCell, amount, consumer = null) {
     if (!centerCell) return;
-    centerCell.grassAmount = Math.max(0, (centerCell.grassAmount ?? 0) - amount);
+    const before = centerCell.grassAmount ?? 0;
+    const taken  = Math.min(before, amount);
+    centerCell.grassAmount = before - taken;
     const N = GRID_SIZE;
     const centerIsWater = centerCell.biome === BIOME.SHALLOW_OCEAN || centerCell.biome === BIOME.DEEP_OCEAN;
+    let neighborTaken = 0;
     for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
       const nr = centerCell.row + dr, nc = centerCell.col + dc;
       if (nr < 0 || nr >= N || nc < 0 || nc >= N) continue;
@@ -793,8 +826,35 @@ export class World {
       if (!n) continue;
       const nIsWater = n.biome === BIOME.SHALLOW_OCEAN || n.biome === BIOME.DEEP_OCEAN;
       if (nIsWater !== centerIsWater) continue;
-      n.grassAmount = Math.max(0, (n.grassAmount ?? 0) - amount * 0.45);
+      const nb = n.grassAmount ?? 0;
+      const nTaken = Math.min(nb, amount * 0.45);
+      n.grassAmount = nb - nTaken;
+      neighborTaken += nTaken;
     }
+    if (consumer) {
+      this._emit('consumption', {
+        consumer,
+        foodType: plantTypeOf(centerCell.biome) ?? 'grass',
+        amount:   taken + neighborTaken,
+        biome:    centerCell.biome,
+      });
+    }
+  }
+
+  // Carcass consumption helper — applies the bite + emits 'consumption' for the food web.
+  consumeCarcass(consumer, carcass, amount) {
+    if (!carcass || carcass.remainingFood <= 0) return 0;
+    const taken = Math.min(amount, carcass.remainingFood);
+    carcass.remainingFood -= taken;
+    const cell = this.cells[carcass.cellIdx];
+    this._emit('consumption', {
+      consumer,
+      foodType: 'carcass',
+      amount:   taken,
+      biome:    cell?.biome ?? null,
+      preySpecies: carcass.species,
+    });
+    return taken;
   }
 
   // --- Helpers ---

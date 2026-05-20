@@ -20,7 +20,8 @@ const BASE_CONFIGS = [
   PRIMORDIAL_CONFIG,
 ];
 
-/** Record shape: { id, name, icon, color, initialCount, preferredBiomes, geneInit, isBase, parentBaseId } */
+/** Record shape: { id, name, icon, color, initialCount, preferredBiomes,
+ *  geneInit, isBase, parentBaseId, userModified, configHash } */
 function recordFromConfig(cfg, { isBase = false, parentBaseId = null } = {}) {
   return {
     id:              isBase ? `base_${cfg.name}` : newId('cre'),
@@ -34,16 +35,48 @@ function recordFromConfig(cfg, { isBase = false, parentBaseId = null } = {}) {
     isBase,
     parentBaseId,
     createdAt:       Date.now(),
+    // Auto-resync support: hash of the .js config at seed time. If the file is
+    // edited later, the hash differs and ensureSeeded() will re-pull the new
+    // values — UNLESS the user explicitly edited via CreatureEditor (which sets
+    // userModified=true, freezing the record from auto-updates).
+    userModified:    false,
+    configHash:      hashConfig(cfg),
   };
+}
+
+/** Compact hash of the fields we care about for auto-resync detection. */
+function hashConfig(cfg) {
+  // Deterministic JSON of just the gameplay-affecting fields. Hash via FNV-1a
+  // (32-bit, plenty for 9 base species). Output is hex string for human readability.
+  const payload = JSON.stringify({
+    initialCount:    cfg.initialCount ?? 0,
+    preferredBiomes: cfg.preferredBiomes ?? [],
+    flightAltitude:  cfg.flightAltitude ?? 0,
+    geneInit:        cfg.geneInit ?? {},
+    color:           cfg.color,
+    icon:            cfg.icon,
+  });
+  let h = 0x811c9dc5;
+  for (let i = 0; i < payload.length; i++) {
+    h ^= payload.charCodeAt(i);
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  return h.toString(16);
 }
 
 export const CreatureLibrary = {
   /**
-   * Seed base species on first boot. On subsequent boots, reconcile each base
-   * record against the current imported config: any `geneInit` keys present in
-   * the current code but missing from the stored record get patched in
-   * (so newly added genes auto-flow to existing seeds). Custom creatures and
-   * user-edited values on existing keys are left untouched.
+   * Seed + AUTO-RESYNC base species on every boot.
+   *
+   * Behaviour:
+   *  1. First boot (empty index): write every base config as a fresh record.
+   *  2. Brand-new base species (added in code after first boot): seed it.
+   *  3. EXISTING base record where `userModified` is FALSE and the .js config
+   *     has changed (hash mismatch): **fully re-pull** from the file. This is
+   *     the key fix that prevents stale localStorage from blocking config-file
+   *     tuning. Custom creatures and user-edited base records are NEVER touched.
+   *  4. Existing base record with new `geneInit` keys added in code: backfill
+   *     those keys even if userModified (additive only — preserves user values).
    */
   ensureSeeded() {
     const idx = Storage.readIndex(KIND);
@@ -55,15 +88,15 @@ export const CreatureLibrary = {
         seeded.push({ id: rec.id, name: rec.name, isBase: true });
       }
       Storage.writeIndex(KIND, seeded);
-      return;
+      return { seeded: BASE_CONFIGS.length, resynced: 0, patched: 0 };
     }
-    // Soft migration:
-    // 1. For each base config that doesn't yet exist in storage, seed it
-    //    (handles new base species added after first boot, e.g. Primordial).
-    // 2. For each existing base record, merge any newly-added `geneInit` keys
-    //    from the current code (existing values untouched).
+
     const idxSet = new Set(idx.map(r => r.id));
     let idxDirty = false;
+    let resynced = 0;
+    let patched  = 0;
+    const resyncedNames = [];
+
     for (const cfg of BASE_CONFIGS) {
       const baseId = `base_${cfg.name}`;
       const stored = Storage.read(KIND, baseId);
@@ -78,7 +111,20 @@ export const CreatureLibrary = {
         }
         continue;
       }
-      // Existing: merge missing geneInit keys
+      // Auto-resync: if the file hash changed and the record is NOT user-modified,
+      // overwrite it entirely with the fresh config. This is the main fix that lets
+      // `.js` config tuning actually reach the running sim without manual wipes.
+      const currentHash = hashConfig(cfg);
+      if (!stored.userModified && stored.configHash !== currentHash) {
+        const rec = recordFromConfig(cfg, { isBase: true });
+        rec.id = stored.id;   // preserve id so sim builder references stay valid
+        Storage.write(KIND, baseId, rec);
+        resynced++;
+        resyncedNames.push(cfg.name);
+        continue;
+      }
+      // Additive geneInit backfill (safe even for userModified records — only
+      // adds genes that didn't exist when the record was last saved).
       let dirty = false;
       const currentInit = cfg.geneInit ?? {};
       stored.geneInit ??= {};
@@ -88,9 +134,19 @@ export const CreatureLibrary = {
           dirty = true;
         }
       }
-      if (dirty) Storage.write(KIND, baseId, stored);
+      if (dirty) {
+        Storage.write(KIND, baseId, stored);
+        patched++;
+      }
     }
     if (idxDirty) Storage.writeIndex(KIND, idx);
+    if (resynced > 0) {
+      console.info(
+        `[CreatureLibrary] auto-resynced ${resynced} base species from .js configs:`,
+        resyncedNames.join(', '),
+      );
+    }
+    return { seeded: 0, resynced, patched };
   },
 
   /** Return all creature records (full data, not just index). */

@@ -9,6 +9,8 @@ export const MIN_FOUNDERS           = 8;      // critical mass for declaring new
 export const MERGE_THRESHOLD        = 0.10;   // centroid distance for auto-merge (hysteresis under SPLIT)
 export const SPECIATION_INTERVAL_S  = 25;     // sim seconds between cluster passes
 export const CENTROID_INTERVAL_S    = 5;
+export const COHESION_FACTOR        = 1.2;    // centroidDist must exceed avgSpread × this to qualify as split
+export const SPLIT_RECURSION_DEPTH  = 3;      // max hierarchical-K-means depth per speciation pass (2^d leaves)
 
 const GREEK = ['α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ'];
 
@@ -31,6 +33,27 @@ function genomeDistance(genesA, genesB) {
     sum += d * d;
   }
   return Math.sqrt(sum / GENE_KEYS.length);
+}
+
+/** Frozen "ancestral" centroid for a species config, taken as the midpoint
+ *  of each gene's geneInit range (the species' textbook phenotype at sim start).
+ *  Used by the anagenesis detector to flag a population that has drifted away
+ *  from its founding phenotype as a whole new species. */
+function baselineFromConfig(cfg) {
+  const c = Object.create(null);
+  const init = cfg?.geneInit ?? {};
+  for (const k of GENE_KEYS) {
+    const def = GENES[k];
+    const r = init[k];
+    if (Array.isArray(r) && r.length === 2) {
+      c[k] = (r[0] + r[1]) * 0.5;
+    } else if (Array.isArray(def?.init) && def.init.length === 2) {
+      c[k] = (def.init[0] + def.init[1]) * 0.5;
+    } else {
+      c[k] = (def.min + def.max) * 0.5;
+    }
+  }
+  return c;
 }
 
 function meanGenes(animals) {
@@ -98,6 +121,8 @@ export class SpeciesRegistry {
     this.minFounders           = overrides.minFounders           ?? MIN_FOUNDERS;
     this.mergeThreshold        = overrides.mergeThreshold        ?? MERGE_THRESHOLD;
     this.speciationIntervalS   = overrides.speciationIntervalS   ?? SPECIATION_INTERVAL_S;
+    this.cohesionFactor        = overrides.cohesionFactor        ?? COHESION_FACTOR;
+    this.splitRecursionDepth   = overrides.splitRecursionDepth   ?? SPLIT_RECURSION_DEPTH;
   }
 
   on(event, fn)   { (this._listeners[event] ??= []).push(fn); }
@@ -107,16 +132,17 @@ export class SpeciesRegistry {
     for (const cfg of configs) {
       if (this.species.has(cfg.name)) continue;
       this.species.set(cfg.name, {
-        id:              cfg.name,
-        name:            cfg.name,
-        icon:            cfg.icon,
-        color:           cfg.color,
-        parentSpeciesId: null,
-        rootSpeciesId:   cfg.name,
-        founderTick:     0,
-        count:           0,
-        alive:           true,
-        centroid:        null,
+        id:                cfg.name,
+        name:              cfg.name,
+        icon:              cfg.icon,
+        color:             cfg.color,
+        parentSpeciesId:   null,
+        rootSpeciesId:     cfg.name,
+        founderTick:       0,
+        count:             0,
+        alive:             true,
+        centroid:          null,
+        baselineCentroid:  baselineFromConfig(cfg),   // frozen reference for anagenesis detection
       });
     }
     this.version++;
@@ -127,16 +153,17 @@ export class SpeciesRegistry {
     let entry = this.species.get(sid);
     if (!entry) {
       entry = {
-        id:              sid,
-        name:            sid,
-        icon:            animal.config?.icon ?? '❓',
-        color:           animal.config?.color ?? 0xffffff,
-        parentSpeciesId: animal.parentSpeciesId ?? null,
-        rootSpeciesId:   sid,
-        founderTick:     0,
-        count:           0,
-        alive:           true,
-        centroid:        null,
+        id:                sid,
+        name:              sid,
+        icon:              animal.config?.icon ?? '❓',
+        color:             animal.config?.color ?? 0xffffff,
+        parentSpeciesId:   animal.parentSpeciesId ?? null,
+        rootSpeciesId:     sid,
+        founderTick:       0,
+        count:             0,
+        alive:             true,
+        centroid:          null,
+        baselineCentroid:  animal.config ? baselineFromConfig(animal.config) : null,
       };
       this.species.set(sid, entry);
       this.version++;
@@ -196,57 +223,159 @@ export class SpeciesRegistry {
     }
   }
 
-  /* ─── Speciation pass — K-means-2 with cohesion check ────── */
+  /* ─── Speciation pass — hierarchical K-means-2 + anagenesis ─── */
   /**
-   * Unified speciation algorithm that works for both:
-   *  - "tight evolved cluster" (e.g. 30 Wolves that drifted into a sub-niche)
-   *  - "diffuse primordial soup" (e.g. 700 Primordial with wide initial variance)
+   * Unified speciation algorithm that handles three regimes:
+   *  - "tight evolved cluster" (e.g. 30 Wolves that drifted into a sub-niche)  → cladogenesis
+   *  - "diffuse primordial soup" (e.g. 700 Primordial, wide initial variance)  → recursive cladogenesis
+   *  - "whole lineage drifted as a unit" (e.g. all Wolves evolved into something else) → anagenesis
    *
-   * For each species: run K-means with K=2, check three things:
-   *   (a) each half has enough members
-   *   (b) the two centroids are far enough apart (real divergence)
-   *   (c) inter-centroid distance > 2× intra-cluster mean variance (real cohesion,
-   *       not just arbitrary slicing of a homogeneous blob)
-   * If all pass → declare the smaller half as a new species.
+   * Pass 1 — RECURSIVE CLADOGENESIS:
+   *   For each species, run K-means-2 then divisive recursion on the resulting
+   *   halves (up to splitRecursionDepth levels = 2^d leaves). Each split must
+   *   pass three checks:
+   *     (a) both halves ≥ minFounders members
+   *     (b) centroidDist > splitThreshold (real divergence, normalised)
+   *     (c) centroidDist > avgSpread × cohesionFactor (real structure, not arbitrary bisection)
+   *   The smaller half of each split is declared the new species (parent keeps the larger).
+   *
+   * Pass 2 — ANAGENESIS:
+   *   After cladogenesis, re-group by current speciesId. For each cohesive species,
+   *   compare current centroid to its frozen baselineCentroid. If drift > splitThreshold
+   *   and the population is tight (spread < drift × 0.55), declare the whole thing a
+   *   new species — the original ceases to exist (alive=false).
    */
   _speciateAndMerge(animals) {
-    // Group by current speciesId
+    // ── Pass 1: ECOLOGICAL partition by phenotype (diet × locomotion) ──
+    // For species with wide gene ranges (e.g. Primordial), members spread across
+    // multiple ecological niches at spawn time even when L2 gene-space clustering
+    // finds no clean bimodal split. This pass detects natural niche differentiation
+    // and partitions the founders accordingly — biologically motivated, K-independent.
     const bySid = new Map();
     for (const a of animals) {
       if (a.isDead) continue;
       const sid = a.speciesId ?? a.species;
       (bySid.get(sid) ?? bySid.set(sid, []).get(sid)).push(a);
     }
-
     for (const [sid, members] of bySid) {
       const entry = this.species.get(sid);
       if (!entry) continue;
-      // Need at least 2*minFounders to consider splitting (each half ≥ minFounders)
-      if (members.length < this.minFounders * 2) continue;
+      this._phenotypePartition(entry, members);
+    }
 
-      const split = this._kmeans2(members);
-      if (!split) continue;
-      const { centroidA, centroidB, groupA, groupB } = split;
-      if (Math.min(groupA.length, groupB.length) < this.minFounders) continue;
+    // ── Pass 2: recursive cladogenesis (K-means-2 divisive) ──
+    // Re-group after phenotype partition reassignments, then look for further
+    // gene-space structure within each cohesive species.
+    const bySidPost1 = new Map();
+    for (const a of animals) {
+      if (a.isDead) continue;
+      const sid = a.speciesId ?? a.species;
+      (bySidPost1.get(sid) ?? bySidPost1.set(sid, []).get(sid)).push(a);
+    }
+    for (const [sid, members] of bySidPost1) {
+      const entry = this.species.get(sid);
+      if (!entry) continue;
+      this._speciateRecursive(entry, members, 0);
+    }
 
-      const centroidDist = genomeDistance(centroidA, centroidB);
-      // (b) Centroids must be distinctly far apart
-      if (centroidDist < this.splitThreshold) continue;
+    // ── Pass 3: anagenesis (re-group again, check whole-lineage drift) ──
+    const bySidPost2 = new Map();
+    for (const a of animals) {
+      if (a.isDead) continue;
+      const sid = a.speciesId ?? a.species;
+      (bySidPost2.get(sid) ?? bySidPost2.set(sid, []).get(sid)).push(a);
+    }
+    for (const [sid, members] of bySidPost2) {
+      const entry = this.species.get(sid);
+      if (!entry || !entry.alive) continue;
+      if (members.length < this.minFounders) continue;
+      if (!entry.baselineCentroid || !entry.centroid) continue;
 
-      // (c) Cohesion check: each sub-cluster's internal spread should be substantially
-      //     smaller than the gap between them. Prevents arbitrary bisections of blobs.
-      const spreadA = this._meanDistanceFromCentroid(groupA, centroidA);
-      const spreadB = this._meanDistanceFromCentroid(groupB, centroidB);
-      const avgSpread = (spreadA + spreadB) * 0.5;
-      if (centroidDist < avgSpread * 1.6) continue;   // require gap > 1.6× internal spread
-
-      // Declare the SMALLER half as the new (derived) species — keeps parent stable.
-      const smaller        = groupA.length < groupB.length ? groupA : groupB;
-      const smallerCentroid = groupA.length < groupB.length ? centroidA : centroidB;
-      this._declareSpecies(entry, smaller, smallerCentroid);
+      const drift = genomeDistance(entry.centroid, entry.baselineCentroid);
+      const spread = this._meanDistanceFromCentroid(members, entry.centroid);
+      if (drift > this.splitThreshold && spread < drift * 0.55) {
+        this._declareSpecies(entry, members, entry.centroid, { anagenesis: true });
+        entry.alive = false;     // whole lineage transformed; parent ceases to exist
+      }
     }
 
     this._mergePass();
+  }
+
+  /**
+   * Ecological niche partition: group members by phenotype tag (derivedDiet +
+   * locomotion mode), declare any non-majority group with ≥ minFounders members
+   * as a derived species.
+   *
+   * Self-limiting: after a successful split, each child species is phenotypically
+   * homogeneous (all CARNIVORE/TERRESTRIAL, etc.) so this pass finds no further
+   * structure on subsequent invocations. Re-runs only if mutation drifts a
+   * sub-population across a phenotype boundary.
+   */
+  _phenotypePartition(parentEntry, members) {
+    if (members.length < this.minFounders * 2) return false;
+
+    const groups = new Map();   // tag → members[]
+    for (const m of members) {
+      if (!m.genome) continue;
+      const diet = m.derivedDiet ?? 'OMNIVORE';
+      const g    = m.genome.genes;
+      let loco = 'TERRESTRIAL';
+      if (g.flyingAbility > 0.45) loco = 'AERIAL';
+      else if (g.swimmingAbility > g.walkingAbility + 0.2) loco = 'AQUATIC';
+      const tag = `${diet}|${loco}`;
+      (groups.get(tag) ?? groups.set(tag, []).get(tag)).push(m);
+    }
+
+    const viable = [...groups.entries()].filter(([, m]) => m.length >= this.minFounders);
+    if (viable.length < 2) return false;
+
+    // Keep the largest viable niche in the parent; split off each other niche
+    viable.sort((a, b) => b[1].length - a[1].length);
+    for (let i = 1; i < viable.length; i++) {
+      const [, niche] = viable[i];
+      const centroid = meanGenes(niche);
+      this._declareSpecies(parentEntry, niche, centroid, { ecological: true });
+    }
+    return true;
+  }
+
+  /**
+   * Recursive divisive K-means: try splitting `members` into two cohesive groups;
+   * if successful, recurse on each half (up to splitRecursionDepth levels).
+   * The smaller half each level becomes a new derived species; the larger half
+   * remains assigned to `parentEntry` and is recursed-into using parentEntry too.
+   */
+  _speciateRecursive(parentEntry, members, depth) {
+    if (depth >= this.splitRecursionDepth) return;
+    if (members.length < this.minFounders * 2) return;
+
+    const split = this._kmeans2(members);
+    if (!split) return;
+    const { centroidA, centroidB, groupA, groupB } = split;
+    if (Math.min(groupA.length, groupB.length) < this.minFounders) return;
+
+    const centroidDist = genomeDistance(centroidA, centroidB);
+    if (centroidDist < this.splitThreshold) return;
+
+    const spreadA = this._meanDistanceFromCentroid(groupA, centroidA);
+    const spreadB = this._meanDistanceFromCentroid(groupB, centroidB);
+    const avgSpread = (spreadA + spreadB) * 0.5;
+    if (centroidDist < avgSpread * this.cohesionFactor) return;
+
+    // Smaller half becomes the new (derived) species; larger stays with parent
+    const aSmaller = groupA.length < groupB.length;
+    const smaller         = aSmaller ? groupA : groupB;
+    const smallerCentroid = aSmaller ? centroidA : centroidB;
+    const larger          = aSmaller ? groupB : groupA;
+
+    const newEntry = this._declareSpecies(parentEntry, smaller, smallerCentroid);
+
+    // Recurse on BOTH halves: the new species may itself harbour further structure,
+    // and the remaining parent half may too. This is what gives Primordial (high
+    // variance) the chance to fan out into 2-4 distinct lineages on the first pass.
+    if (newEntry) this._speciateRecursive(newEntry,    smaller, depth + 1);
+    this._speciateRecursive(parentEntry, larger,  depth + 1);
   }
 
   /**
@@ -306,7 +435,7 @@ export class SpeciesRegistry {
     return s / members.length;
   }
 
-  _declareSpecies(parent, founders, centroid) {
+  _declareSpecies(parent, founders, centroid, opts = {}) {
     const base = parent.rootSpeciesId ?? parent.id;
     const idx  = this._suffixCounters.get(base) ?? 0;
     this._suffixCounters.set(base, idx + 1);
@@ -317,15 +446,24 @@ export class SpeciesRegistry {
 
     const newEntry = {
       id,
-      name:            id,
-      icon:            parent.icon,
-      color:           newColor,
-      parentSpeciesId: parent.id,
-      rootSpeciesId:   base,
-      founderTick:     this._simTime,
-      count:           0,    // populated by reassigning below
-      alive:           true,
+      name:              id,
+      icon:              parent.icon,
+      color:             newColor,
+      parentSpeciesId:   parent.id,
+      rootSpeciesId:     base,
+      founderTick:       this._simTime,
+      count:             0,    // populated by reassigning below
+      alive:             true,
       centroid,
+      // Anagenesis carries the parent's baseline forward (so subsequent splits
+      // still know the original phenotype). Cladogenesis/ecological freeze the
+      // founders' current centroid as the new species' baseline.
+      baselineCentroid:  opts.anagenesis
+                           ? (parent.baselineCentroid ?? { ...centroid })
+                           : { ...centroid },
+      origin:            opts.anagenesis  ? 'anagenesis'
+                       :  opts.ecological ? 'ecological'
+                       :                    'cladogenesis',
     };
     this.species.set(id, newEntry);
 
@@ -340,7 +478,11 @@ export class SpeciesRegistry {
     }
 
     this.version++;
-    this._emit('speciation', { species: newEntry, parent, founders: founders.length });
+    this._emit('speciation', {
+      species: newEntry, parent, founders: founders.length,
+      origin: newEntry.origin,
+    });
+    return newEntry;
   }
 
   _mergePass() {
@@ -351,6 +493,10 @@ export class SpeciesRegistry {
         if (!a.alive || !b.alive) continue;
         if (a.rootSpeciesId !== b.rootSpeciesId) continue;
         if (!a.centroid || !b.centroid) continue;
+        // Ecological species partition by NICHE (diet/locomotion), not L2 gene distance.
+        // Their gene-space centroids can be near-identical (only diet/loco genes differ)
+        // yet they occupy distinct niches by definition — never merge them.
+        if (a.origin === 'ecological' || b.origin === 'ecological') continue;
         const d = genomeDistance(a.centroid, b.centroid);
         if (d >= this.mergeThreshold) continue;
         // Merge younger (higher founderTick) into older

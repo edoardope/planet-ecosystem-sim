@@ -30,7 +30,18 @@ export class Genome {
   }
 
   /**
-   * Sexual reproduction: per-gene 70/30 dominant blend + chance of mutation.
+   * Sexual reproduction: per-gene MENDELIAN dominance (allele inherited intact
+   * from one of the two parents, 50/50) + chance of mutation.
+   *
+   * Pre-2026 behavior was a 70/30 weighted average ("blending inheritance"),
+   * which is a pre-Mendel theory that quietly homogenises the population —
+   * every generation, any deviation gets pulled back toward the parental mean
+   * by a factor of 0.7, so after 10 generations only ~2.8% of an original
+   * mutation's spread survives. That made true speciation almost impossible
+   * because variance was destroyed faster than mutations could replenish it.
+   *
+   * Pure dominance preserves variance across generations (Hardy-Weinberg in
+   * the absence of selection), so sub-populations can stably diverge.
    *
    * Two emergent modifiers (when `context` is passed):
    *   - **stress**: stressed parents (low HP, high hunger) produce offspring
@@ -67,10 +78,11 @@ export class Genome {
       const def = GENES[k];
       const a = parentA.genes[k] ?? def.init[0];
       const b = parentB.genes[k] ?? def.init[0];
-      const fromA = Math.random() < 0.5;
-      const dom = fromA ? a : b;
-      const rec = fromA ? b : a;
-      let value = dom * 0.7 + rec * 0.3;
+      // Pure Mendelian inheritance: pick one parent's allele intact.
+      // Preserves variance across generations so mutations can accumulate
+      // and sub-populations can diverge stably (vs. the old 70/30 blend
+      // which homogenised every gene back toward the parental mean).
+      let value = (Math.random() < 0.5) ? a : b;
       if (Math.random() < mutationRate) {
         const range = def.max - def.min;
         value += (Math.random() - 0.5) * mutationStrength * range;

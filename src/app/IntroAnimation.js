@@ -5,7 +5,7 @@ import { PlanetRenderer } from '../planet/PlanetRenderer.js';
 
 const DEFAULT_DURATION = 2.8;     // seconds for the full fly-through
 const CAMERA_START_Z   = 15000;   // beyond the star shell at 7500..9000
-const CAMERA_END_Z     = 1300;    // standard sim view
+const CAMERA_END_Z     = 1625;    // standard sim view
 
 /**
  * IntroAnimation — cinematic intro that flies the camera from deep space

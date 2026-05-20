@@ -97,7 +97,14 @@ export class StatsPanel {
   }
 }
 
-// IDs may contain hyphens or greek letters — escape for CSS selectors
+// IDs may contain hyphens or non-ASCII letters (e.g. greek α/β/γ/δ/ε used as
+// speciation suffixes). Replace each non-alphanumeric char with `_x{codepoint}`
+// so different chars never collide on the same DOM id.
 function cssId(s) {
-  return String(s).replace(/[^a-zA-Z0-9]/g, '_');
+  let out = '';
+  for (const ch of String(s)) {
+    if (/[a-zA-Z0-9]/.test(ch)) out += ch;
+    else out += '_x' + ch.codePointAt(0).toString(16);
+  }
+  return out;
 }

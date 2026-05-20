@@ -28,13 +28,13 @@ export function initScene(canvas) {
   scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.4 })));
 
   const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.5, 20000);
-  camera.position.set(0, 0, 1300);
+  camera.position.set(0, 0, 1625);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
-  controls.minDistance = 560;
-  controls.maxDistance = 3000;
+  controls.minDistance = 700;
+  controls.maxDistance = 3750;
 
   // Lighting — low ambient so night side is genuinely dark
   const ambient = new THREE.AmbientLight(0x1a2438, 0.35);

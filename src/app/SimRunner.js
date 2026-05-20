@@ -11,14 +11,14 @@ import { AnimalRenderer }   from '../render/AnimalRenderer.js';
 import { World }            from '../ecosystem/World.js';
 import { makeFactoryForConfig } from '../ecosystem/DynamicAnimal.js';
 import { StatsPanel }       from '../ui/StatsPanel.js';
-import { SimControls }      from '../ui/SimControls.js';
+import { SimControls, isHeadlessSpeed, headlessTarget } from '../ui/SimControls.js';
 import { DetailPanel }      from '../ui/DetailPanel.js';
 import { CameraController } from '../ui/CameraController.js';
 import { LogPanel }         from '../ui/LogPanel.js';
 import { AnalyticsPanel }   from '../ui/AnalyticsPanel.js';
 import { SimulationLogger } from '../logging/SimulationLogger.js';
 
-import { PLANET_RADIUS, SIM_TICK_MS, BIOME_NAMES } from '../constants.js';
+import { PLANET_RADIUS, SIM_TICK_MS, BIOME_NAMES, GRID_SIZE } from '../constants.js';
 
 const ANIMAL_SIZE_REF = 2.4;   // must match AnimalRenderer's constant
 
@@ -90,12 +90,18 @@ export class SimRunner {
     // --- UI panels ---
     const statsPanel  = new StatsPanel(creatureConfigs);
     const detailPanel = new DetailPanel(cameraController);
-    const logger      = new SimulationLogger(world, creatureConfigs);
+    const logger      = new SimulationLogger(world, creatureConfigs, {
+      seed:            cfg.worldConfig?.seed ?? seed,
+      worldConfig:     cfg.worldConfig ?? null,
+      evolutionConfig: cfg.evolutionConfig ?? null,
+      constants:       { gridSize: GRID_SIZE, planetRadius: PLANET_RADIUS, simTickMs: SIM_TICK_MS },
+    });
     const logPanel    = new LogPanel(logger);
     const analytics   = new AnalyticsPanel(logger, creatureConfigs);
 
     let simSpeed = 1;
     const simControls = new SimControls(s => { simSpeed = s; this._simSpeed = s; });
+    this._simControls = simControls;
 
     // Selection ring
     const selRingGeo = new THREE.TorusGeometry(4.5, 0.35, 6, 20);
@@ -178,11 +184,20 @@ export class SimRunner {
     // --- Loop ---
     const SIM_DT = SIM_TICK_MS / 1000;
     const MAX_TICKS_PER_FRAME = 8;
+    // Headless mode: cap wall-clock time spent ticking per frame so the browser
+    // stays responsive and you can flip back to play. ~14ms ≈ 60Hz with slack.
+    const HEADLESS_TIME_BUDGET_MS = 14;
+    const HEADLESS_MAX_TICKS      = 400;   // hard ceiling per frame as a safety net
     let lastTime  = performance.now();
     let simAccum  = 0;
     let statTimer = 0;
     let plantTimer = 1.0;
     let lastTickRealMs = performance.now();
+    let wasHeadless = false;
+
+    // Headless telemetry — measured every second
+    let hlTickCount = 0;
+    let hlMeasureStart = performance.now();
 
     const loop = (now) => {
       if (!this._running) return;
@@ -190,6 +205,68 @@ export class SimRunner {
 
       const realDt = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
+
+      const headless = isHeadlessSpeed(simSpeed);
+
+      if (headless) {
+        // Two limits at once:
+        //   1. Time budget: never spend more than HEADLESS_TIME_BUDGET_MS per
+        //      frame, so the browser stays responsive and the user can click
+        //      Play/Pause without lag.
+        //   2. Target multiplier: if the user picked HL×16, advance sim by at
+        //      most realDt*16 seconds per real second. HL×MAX = Infinity = no
+        //      target cap, only the time budget.
+        const target = headlessTarget(simSpeed);
+        simAccum += realDt * target;
+        const deadline = performance.now() + HEADLESS_TIME_BUDGET_MS;
+        let ticks = 0;
+        while (ticks < HEADLESS_MAX_TICKS
+               && performance.now() < deadline
+               && (target === Infinity || simAccum >= SIM_DT)) {
+          world.currentRealMs = now;
+          world.tick(SIM_DT);
+          logger.tick(SIM_DT);
+          if (target !== Infinity) simAccum -= SIM_DT;
+          ticks++;
+        }
+        if (target === Infinity) simAccum = 0;   // don't accumulate debt at MAX
+        if (ticks > 0) lastTickRealMs = now;
+
+        // Telemetry: how many ticks/sec are we actually achieving? Show it on the label.
+        hlTickCount += ticks;
+        if (now - hlMeasureStart >= 1000) {
+          const hz = hlTickCount * 1000 / (now - hlMeasureStart);
+          this._simControls?.setAchievedHz(hz);
+          hlTickCount = 0;
+          hlMeasureStart = now;
+        }
+
+        // Sun direction must still advance so cells get correct freeze/temp at night
+        const sunAngle = (world.simTime / world.dayLengthSec) * Math.PI * 2;
+        const tilt = cfg.worldConfig?.params?.axialTilt ?? 0.26;
+        const sx = Math.cos(sunAngle) * Math.cos(tilt);
+        const sy = Math.sin(tilt);
+        const sz = Math.sin(sunAngle) * Math.cos(tilt);
+        world.sunDirection.set(sx, sy, sz).normalize();
+
+        // Cheap UI updates only (no Three.js render, no canvas raycasts).
+        statTimer += realDt;
+        if (statTimer > 0.5) {
+          statsPanel.update(world);
+          statTimer = 0;
+        }
+        wasHeadless = true;
+        return;     // skip all rendering paths
+      }
+
+      // First non-headless frame after a headless run: scrub the accumulator
+      // and telemetry so normal-speed math starts clean.
+      if (wasHeadless) {
+        simAccum = 0;
+        hlTickCount = 0;
+        hlMeasureStart = now;
+        wasHeadless = false;
+      }
 
       if (simSpeed > 0) {
         simAccum += realDt * simSpeed;

@@ -5,7 +5,7 @@ export const SHARK_CONFIG = {
   name:             'Shark',
   icon:             '🦈',
   color:            0x3a4858,
-  initialCount:     90,
+  initialCount:     180,
   preferredBiomes:  [BIOME.DEEP_OCEAN],
   geneInit: {
     speed:            [6.5, 8.5],

@@ -244,6 +244,9 @@ export class CreatureEditor {
       }
       record = { ...this.draft, id: this.editingRecord.id, isBase: this.editingRecord.isBase };
     }
+    // Mark as user-modified so the auto-resync in CreatureLibrary.ensureSeeded()
+    // won't overwrite this record next boot when its .js config hash changes.
+    record.userModified = true;
     const saved = CreatureLibrary.save(record);
     this.close();
     this.onSaved?.(saved);

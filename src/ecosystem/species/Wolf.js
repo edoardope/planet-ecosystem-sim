@@ -5,7 +5,7 @@ export const WOLF_CONFIG = {
   name:             'Wolf',
   icon:             '🐺',
   color:            0x6a6a7a,
-  initialCount:     110,
+  initialCount:     200,
   preferredBiomes:  [BIOME.BEACH, BIOME.PLAINS, BIOME.FOREST, BIOME.HILLS, BIOME.MOUNTAINS],
   geneInit: {
     speed:            [5.5, 7.5],
