@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BIOME, POPULATION_HISTORY_SIZE, GRID_SIZE, PLANET_RADIUS, plantTypeOf, climateAt, FREEZE_POINT } from '../constants.js';
 import { worldPosToCell, getNearbyCellIndices } from '../planet/PlanetGeometry.js';
 import { PlantSystem } from './PlantSystem.js';
+import { HydroSystem } from './HydroSystem.js';
 import { randomSurfaceNormal } from './Animal.js';
 import { Genome } from './Genome.js';
 import { Carcass } from './Carcass.js';
@@ -61,6 +62,9 @@ export class World {
     this._tickCount = 0;       // monotonic counter for per-tick caches
 
     this.plants = new PlantSystem(cells);
+    // Hydrology: classifies water bodies (sea vs lake), tracks salinity,
+    // and runs the cloud / evaporation / precipitation cycle.
+    this.hydro  = new HydroSystem(cells);
 
     // Day/night state (updated externally by main.js each frame)
     this.sunDirection = new THREE.Vector3(1, 0, 0);
@@ -139,6 +143,7 @@ export class World {
     this.simTime += dt;
     this._tickCount++;
     this.plants.tick(dt);
+    this.hydro.tick(dt, this);
 
     // Refresh frozen state per cell every second (climate shifts with day/night)
     this._frozenTimer += dt;
@@ -285,13 +290,19 @@ export class World {
     };
   }
 
-  // Climate at a surface point: biome + day/night + polar + season
+  // Climate at a surface point: biome + day/night + polar + season − cloud shadow.
+  // Cells beneath clouds are cooler proportional to local cloud-cover intensity
+  // (max −0.12 of the climate scale ≈ shifts a marginal warm cell to frozen,
+  // matches the visible shadow disc area).
   getClimateAt(normal) {
     const cellIdx = worldPosToCell(normal);
     const cell = this.cells[cellIdx];
     if (!cell) return 0.5;
     const sunDot = this.sunAltitude(normal);
-    return climateAt(cell.biome, sunDot, this._polarFactor(normal)) + this.seasonOffset;
+    const cloudCover = this.hydro?.cloudCoverByCellIdx?.get(cellIdx) ?? 0;
+    return climateAt(cell.biome, sunDot, this._polarFactor(normal))
+         + this.seasonOffset
+         - cloudCover * 0.12;
   }
 
   isNight(normal) {

@@ -7,6 +7,8 @@ import { PlantRenderer }    from '../render/PlantRenderer.js';
 import { CarcassRenderer }  from '../render/CarcassRenderer.js';
 import { HpBarRenderer }    from '../render/HpBarRenderer.js';
 import { FrozenRenderer }   from '../render/FrozenRenderer.js';
+import { CloudRenderer }    from '../render/CloudRenderer.js';
+import { CloudShadowRenderer } from '../render/CloudShadowRenderer.js';
 import { AnimalRenderer }   from '../render/AnimalRenderer.js';
 import { World }            from '../ecosystem/World.js';
 import { makeFactoryForConfig } from '../ecosystem/DynamicAnimal.js';
@@ -109,6 +111,8 @@ export class SimRunner {
     const carcassRenderer = new CarcassRenderer(this.scene, cells);
     const animalRenderer  = new AnimalRenderer(this.scene, creatureConfigs);
     const hpBarRenderer   = new HpBarRenderer(this.scene);
+    const cloudRenderer   = new CloudRenderer(this.scene);
+    const cloudShadowRenderer = new CloudShadowRenderer(this.scene, cells);
     const cameraController = new CameraController(this.camera, this.controls, this.canvas);
 
     // --- UI panels ---
@@ -336,6 +340,8 @@ export class SimRunner {
       animalRenderer.update(world.animals, realDt, this.camera, alpha);
       carcassRenderer.update(world.carcasses);
       hpBarRenderer.update(world.animals, ANIMAL_SIZE_REF, this.camera, alpha);
+      cloudRenderer.update(world.hydro?.clouds ?? [], this.camera, world.sunDirection);
+      cloudShadowRenderer.update(world.hydro?.clouds ?? [], world.sunDirection);
 
       plantTimer += realDt;
       if (plantTimer > 0.3) {
@@ -377,7 +383,7 @@ export class SimRunner {
     // Save handles for dispose
     this._handles = {
       planetRenderer, plantRenderer, frozenRenderer, carcassRenderer,
-      animalRenderer, hpBarRenderer, world, logger,
+      animalRenderer, hpBarRenderer, cloudRenderer, cloudShadowRenderer, world, logger,
     };
   }
 
@@ -401,6 +407,8 @@ export class SimRunner {
     // its own dispose() removes both planet mesh + skirt to avoid leftover
     // large spheres enclosing smaller new planets on next sim start.
     this._handles?.planetRenderer?.dispose?.();
+    this._handles?.cloudRenderer?.dispose?.();
+    this._handles?.cloudShadowRenderer?.dispose?.();
     // Best-effort: hide panels (DOM survives for next runner)
     document.getElementById('detail-panel')?.classList.add('hidden');
     document.getElementById('hover-info')?.classList.add('hidden');
